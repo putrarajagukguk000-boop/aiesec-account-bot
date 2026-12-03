@@ -273,12 +273,21 @@ def process_row(context, smail_page, row_data: dict) -> str:
             try:
                 terms_cb.check(force=True)
             except Exception:
-                terms_label = aiesec_page.locator("label[for='terms'], text=/By signing up, I agree/i").first
-                terms_label.scroll_into_view_if_needed()
-                terms_label.click(force=True)
+                pass
+        terms_label = aiesec_page.locator("label[for='terms'], text=/By signing up, I agree/i").first
+        if terms_label.count() > 0 and not terms_cb.is_checked():
+            terms_label.scroll_into_view_if_needed()
+            terms_label.click(force=True)
 
+        aiesec_page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
         time.sleep(0.5)
-        finish_btn = aiesec_page.locator("button:has-text('Finish Sign-up')").first
+
+        finish_btn = aiesec_page.locator(
+            "button:has-text('Finish Sign-up'), "
+            "button:has-text('Finish Sign up'), "
+            "button:has-text('Finish'), "
+            "button[type='submit']"
+        ).locator("visible=true").last
         finish_btn.wait_for(state="visible", timeout=15000)
         finish_btn.scroll_into_view_if_needed()
         finish_btn.click()
