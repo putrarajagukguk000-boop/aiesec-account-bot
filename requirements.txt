@@ -1,6 +1,3 @@
-aiesec-account-bot/
-├── main.py
-├── requirements.txt
-└── .github/
-    └── workflows/
-        └── run_bot.yml
+playwright==1.49.0
+gspread==6.1.4
+google-auth==2.36.0
