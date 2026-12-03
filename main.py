@@ -302,12 +302,28 @@ def process_row(context, smail_page, row_data: dict) -> str:
             finish_btn.click(timeout=8000)
         except Exception:
             finish_btn.click(force=True)
-        time.sleep(4)
+
+        # Tunggu redirect meninggalkan sign_up menuju aiesec.org/auth?code=... -> aiesec.org/
+        redirect_ok = False
+        for _ in range(15):
+            time.sleep(1)
+            cur_url = aiesec_page.url
+            if "sign_up" not in cur_url and ("aiesec.org/auth" in cur_url or cur_url.rstrip("/") == "https://aiesec.org"):
+                redirect_ok = True
+                break
+
+        if not redirect_ok:
+            raise RuntimeError(f"Setelah Finish Sign-up tidak ter-redirect ke aiesec.org (URL saat ini: {aiesec_page.url})")
+
+        time.sleep(3)
 
         # 7. Edit Profile Details
         aiesec_page.goto("https://aiesec.org/profile/edit", wait_until="domcontentloaded")
         time.sleep(4)
         dismiss_popups(aiesec_page)
+
+        if "sign_in" in aiesec_page.url or "sign_up" in aiesec_page.url:
+            raise RuntimeError(f"Sesi tidak terbawa ke /profile/edit (URL saat ini: {aiesec_page.url})")
 
         profile_pencil = aiesec_page.locator("text='Gender'").locator("..").locator("..").locator("svg, button").first
         if profile_pencil.count() > 0 and profile_pencil.is_visible():
