@@ -34,6 +34,30 @@ def clean_phone(phone_raw: str) -> str:
     return digits
 
 
+def dismiss_popups(page):
+    """Menutup modal atau popup pengumuman/cookie yang menutupi halaman."""
+    try:
+        page.keyboard.press("Escape")
+        time.sleep(0.4)
+
+        modal = page.locator(".ant-modal-wrap").last
+        if modal.is_visible(timeout=1000):
+            close_btn = modal.locator(
+                "button.ant-modal-close, "
+                "button:has-text('Close'), "
+                "button:has-text('Got it'), "
+                "button:has-text('Accept'), "
+                "button:has-text('Skip'), "
+                "button:has-text('Later'), "
+                "button:has-text('OK')"
+            ).first
+            if close_btn.is_visible(timeout=1000):
+                close_btn.click(force=True)
+                time.sleep(0.5)
+    except Exception:
+        pass
+
+
 def select_custom_dropdown(container, option_text: str):
     """Memilih opsi pada custom dropdown AIESEC (Ant Design / React Select)."""
     option_text = option_text.strip()
@@ -89,13 +113,17 @@ def get_smailpro_email(page) -> str:
 
 def create_new_smailpro_email(page):
     page.bring_to_front()
-    # Klik tombol plus hijau di sebelah kanan kotak email
-    plus_btn = page.locator("button:has(svg.fa-plus), button.bg-green-500, button.bg-emerald-500, button:has-text('+')").first
+    # Klik tombol hijau (+) di sebelah kanan input/kotak USE QUICKLY
+    plus_btn = page.locator(
+        "button.bg-green-500, button.bg-emerald-500, "
+        "button[class*='green'], button[class*='emerald'], "
+        "button:has(svg.fa-plus), button:has-text('+')"
+    ).first
     if plus_btn.count() == 0:
         # Fallback berdasarkan posisi di sebelah tombol copy
         plus_btn = page.locator("input[value*='@'] ~ button").last
 
-    plus_btn.click()
+    plus_btn.click(timeout=10000)
     time.sleep(1)
 
     # Klik tombol Create pada modal konfirmasi
@@ -143,12 +171,19 @@ def process_row(context, smail_page, row_data: dict) -> str:
     try:
         # 1. Ambil email temporary
         temp_email = get_smailpro_email(smail_page)
-        print(f"   -> Menggunakan email: {temp_email}")
+        print(f"   -> Menggunakan email: {temp_email}", flush=True)
 
-        # 2-4. Buka aiesec.org -> Login -> Masukkan email -> Continue
+        # 2-4. Buka aiesec.org -> tutup popup jika ada -> Login -> Masukkan email -> Continue
         aiesec_page.goto("https://aiesec.org/", wait_until="domcontentloaded")
         time.sleep(2)
-        aiesec_page.locator("a:has-text('Login'), button:has-text('Login')").first.click()
+        dismiss_popups(aiesec_page)
+
+        login_btn = aiesec_page.locator("a:has-text('Login'), button:has-text('Login')").first
+        try:
+            login_btn.click(timeout=8000)
+        except Exception:
+            dismiss_popups(aiesec_page)
+            login_btn.click(force=True)
 
         email_field = aiesec_page.locator("input[type='email'], input[placeholder*='Email' i]").first
         email_field.wait_for(state="visible", timeout=15000)
@@ -160,7 +195,7 @@ def process_row(context, smail_page, row_data: dict) -> str:
 
         # 5. Ambil OTP dari SmailPro
         otp_code = fetch_otp_from_smailpro(smail_page)
-        print(f"   -> OTP ditemukan: {otp_code}")
+        print(f"   -> OTP ditemukan: {otp_code}", flush=True)
 
         # 6. Masukkan OTP & Verify
         aiesec_page.bring_to_front()
@@ -212,8 +247,6 @@ def process_row(context, smail_page, row_data: dict) -> str:
         aiesec_page.goto("https://aiesec.org/profile/edit", wait_until="domcontentloaded")
         time.sleep(3)
 
-        # Klik ikon pensil pertama (di samping foto/nama)
-        edit_icons = aiesec_page.locator("svg[data-icon='edit'], svg[data-icon='pencil'], button:has(svg)").all()
         # Cari ikon pensil yang sejajar dengan blok Name/Gender
         profile_pencil = aiesec_page.locator("text='Gender'").locator("..").locator("..").locator("svg, button").first
         if profile_pencil.count() > 0:
@@ -292,7 +325,7 @@ def main():
     all_values = sheet.get_all_values()
 
     if len(all_values) < 4:
-        print("Tidak ada data mulai baris 4.")
+        print("Tidak ada data mulai baris 4.", flush=True)
         return
 
     with sync_playwright() as p:
@@ -332,10 +365,10 @@ def main():
                 continue
 
             if status_j == "TRUE":
-                print(f"[Row {row_num}] {first_name} sudah TRUE, dilewati.")
+                print(f"[Row {row_num}] {first_name} sudah TRUE, dilewati.", flush=True)
                 continue
 
-            print(f"\n[Row {row_num}] Memproses: {first_name} {last_name}...")
+            print(f"\n[Row {row_num}] Memproses: {first_name} {last_name}...", flush=True)
             row_data = {
                 "first_name": first_name,
                 "last_name": last_name,
@@ -355,13 +388,13 @@ def main():
                 # Update Kolom J -> TRUE dan Kolom O -> Email temporary
                 sheet.update_acell(f"J{row_num}", "TRUE")
                 sheet.update_acell(f"O{row_num}", created_email)
-                print(f"[Row {row_num}] SUKSES! J{row_num}=TRUE, O{row_num}={created_email}")
+                print(f"[Row {row_num}] SUKSES! J{row_num}=TRUE, O{row_num}={created_email}", flush=True)
 
                 # 13. Reset email di SmailPro (klik + hijau -> Create) untuk row berikutnya
                 create_new_smailpro_email(smail_page)
 
             except Exception as e:
-                print(f"[Row {row_num}] GAGAL: {e}")
+                print(f"[Row {row_num}] GAGAL: {e}", flush=True)
                 # Reset email & bersihkan cookies AIESEC sebelum lanjut ke baris berikutnya
                 try:
                     context.clear_cookies()
