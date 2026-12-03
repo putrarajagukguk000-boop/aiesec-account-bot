@@ -274,7 +274,10 @@ def process_row(context, smail_page, row_data: dict) -> str:
                 terms_cb.check(force=True)
             except Exception:
                 pass
-        terms_label = aiesec_page.locator("label[for='terms'], text=/By signing up, I agree/i").first
+
+        terms_label = aiesec_page.locator("label[for='terms']").or_(
+            aiesec_page.get_by_text("By signing up, I agree", exact=False)
+        ).first
         if terms_label.count() > 0 and not terms_cb.is_checked():
             terms_label.scroll_into_view_if_needed()
             terms_label.click(force=True)
