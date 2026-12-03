@@ -348,6 +348,28 @@ def process_row(context, smail_page, row_data: dict) -> str:
         aiesec_page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
         time.sleep(0.6)
 
+        # --- DEBUG: cek elemen Country sebelum Finish Sign-up ---
+        try:
+            country_info = aiesec_page.evaluate("""() => {
+                const labels = Array.from(document.querySelectorAll('label, div, span, p'));
+                const target = labels.find(el => /country or territory/i.test(el.innerText || '') && (el.innerText || '').length < 80);
+                if (!target) return 'Label Country tidak ketemu';
+                const box = target.parentElement;
+                const selects = Array.from(document.querySelectorAll('select')).map(s => ({
+                    id: s.id, name: s.name, value: s.value,
+                    options: Array.from(s.options).slice(0, 5).map(o => o.text)
+                }));
+                return {
+                    targetTag: target.tagName,
+                    targetClass: target.className,
+                    boxHtml: box ? box.innerHTML.slice(0, 600) : '',
+                    selects: selects
+                };
+            }""")
+            print("   [DEBUG COUNTRY]:", country_info, flush=True)
+        except Exception as dbg_e:
+            print("   [DEBUG ERR]:", dbg_e, flush=True)
+
         finish_btn = aiesec_page.get_by_text("Finish Sign-up", exact=False).or_(
             aiesec_page.get_by_text("Finish Sign up", exact=False)
         ).or_(
