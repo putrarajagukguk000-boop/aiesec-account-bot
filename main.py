@@ -59,7 +59,7 @@ def dismiss_popups(page):
 
 
 def select_custom_dropdown(container, option_text: str):
-    """Memilih opsi pada custom dropdown AIESEC (Ant Design / React Select)."""
+    """Memilih opsi pada custom dropdown AIESEC (Ant Design / React Select / native select)."""
     option_text = option_text.strip()
     if not option_text:
         return
@@ -67,13 +67,31 @@ def select_custom_dropdown(container, option_text: str):
     page = container.page
     container.scroll_into_view_if_needed()
     time.sleep(0.2)
+
+    native_select = container.locator("select").first
+    if native_select.count() > 0:
+        try:
+            native_select.select_option(label=option_text)
+            time.sleep(0.5)
+            return
+        except Exception:
+            try:
+                native_select.select_option(value=option_text)
+                time.sleep(0.5)
+                return
+            except Exception:
+                pass
+
+    clickable = container.locator(".ant-select-selector").first
+    if clickable.count() == 0:
+        clickable = container
+
     try:
-        container.click(timeout=6000)
+        clickable.click(timeout=6000)
     except Exception:
-        container.click(force=True)
+        clickable.click(force=True)
     time.sleep(0.7)
 
-    # Fokus ke input pencarian di dalam dropdown jika tersedia
     search_input = page.locator(
         ".ant-select-dropdown:visible input, "
         "[role='listbox']:visible input, "
@@ -91,7 +109,7 @@ def select_custom_dropdown(container, option_text: str):
         except Exception:
             pass
 
-    time.sleep(0.9)
+    time.sleep(1.0)
 
     option = page.locator(
         f".ant-select-dropdown:visible .ant-select-item-option:has-text('{option_text}'), "
@@ -106,8 +124,33 @@ def select_custom_dropdown(container, option_text: str):
         except Exception:
             option.click(force=True)
     else:
+        page.keyboard.press("ArrowDown")
+        time.sleep(0.2)
         page.keyboard.press("Enter")
     time.sleep(0.6)
+
+
+def select_country_indonesia(page):
+    """Memilih Indonesia pada field Country or Territory."""
+    field_block = page.locator("div, section, form").filter(
+        has_text=re.compile(r"Country or Territory", re.I)
+    ).last
+
+    select_el = field_block.locator("select").first
+    if select_el.count() > 0:
+        select_el.scroll_into_view_if_needed()
+        try:
+            select_el.select_option(label="Indonesia")
+            time.sleep(0.6)
+            return
+        except Exception:
+            pass
+
+    country_box = field_block.locator(
+        ".ant-select-selector, div.ant-select, button[role='combobox'], [class*='select']"
+    ).locator("visible=true").last
+    if country_box.count() > 0:
+        select_custom_dropdown(country_box, "Indonesia")
 
 
 def get_smailpro_email(page) -> str:
@@ -263,11 +306,7 @@ def process_row(context, smail_page, row_data: dict) -> str:
         phone_input.fill(row_data["phone"])
 
         # Pilih Country or Territory -> Indonesia
-        country_box = aiesec_page.locator(
-            "div.ant-select, div[class*='select'], button[role='combobox'], select"
-        ).filter(has_text=re.compile(r"Country or Territory|Choose Country|United States|United Kingdom|Indonesia", re.I)).locator("visible=true").last
-        if country_box.count() > 0:
-            select_custom_dropdown(country_box, "Indonesia")
+        select_country_indonesia(aiesec_page)
 
         # Pilih Local Office
         lo_box = aiesec_page.locator(
