@@ -306,34 +306,50 @@ def process_row(context, smail_page, row_data: dict) -> str:
 
         # 7. Edit Profile Details
         aiesec_page.goto("https://aiesec.org/profile/edit", wait_until="domcontentloaded")
-        time.sleep(3)
+        time.sleep(4)
+        dismiss_popups(aiesec_page)
 
         profile_pencil = aiesec_page.locator("text='Gender'").locator("..").locator("..").locator("svg, button").first
-        if profile_pencil.count() > 0:
-            profile_pencil.click()
+        if profile_pencil.count() > 0 and profile_pencil.is_visible():
+            try:
+                profile_pencil.click(timeout=5000)
+                time.sleep(1.5)
+            except Exception:
+                pass
         else:
-            aiesec_page.locator("main svg").nth(1).click()
-        time.sleep(1.5)
+            main_svgs = aiesec_page.locator("main svg")
+            if main_svgs.count() > 1 and main_svgs.nth(1).is_visible():
+                try:
+                    main_svgs.nth(1).click(timeout=5000)
+                    time.sleep(1.5)
+                except Exception:
+                    pass
 
         if row_data["gender"]:
             gender_box = aiesec_page.locator("text='Gender'").locator("..").locator("div, select").locator("visible=true").last
-            select_custom_dropdown(gender_box, row_data["gender"])
+            if gender_box.count() > 0:
+                select_custom_dropdown(gender_box, row_data["gender"])
 
         if row_data["dob"]:
             dob_input = aiesec_page.locator("input[placeholder*='Birth' i], input[value*='200'], input[value*='199']").first
             if dob_input.count() == 0:
                 dob_input = aiesec_page.locator("text='Date of Birth'").locator("..").locator("input").first
-            dob_input.click()
-            dob_input.fill(row_data["dob"])
-            time.sleep(0.5)
-            aiesec_page.keyboard.press("Enter")
-            time.sleep(0.5)
+            if dob_input.count() > 0 and dob_input.is_visible():
+                dob_input.click()
+                dob_input.fill(row_data["dob"])
+                time.sleep(0.5)
+                aiesec_page.keyboard.press("Enter")
+                time.sleep(0.5)
 
         nat_box = aiesec_page.locator("text='Nationality'").locator("..").locator("div, select").locator("visible=true").last
-        select_custom_dropdown(nat_box, "Indonesia")
+        if nat_box.count() > 0:
+            select_custom_dropdown(nat_box, "Indonesia")
 
-        aiesec_page.locator("button:has-text('Save')").first.click()
-        time.sleep(2.5)
+        save_profile_btn = aiesec_page.locator("button:has-text('Save')").locator("visible=true").first
+        if save_profile_btn.count() > 0:
+            save_profile_btn.scroll_into_view_if_needed()
+            save_profile_btn.click()
+            time.sleep(2.5)
 
         # 8. Edit Skills
         skills_list = [s.strip() for s in row_data["skills"].split(",") if s.strip()]
@@ -341,32 +357,46 @@ def process_row(context, smail_page, row_data: dict) -> str:
 
         if skills_list:
             skills_pencil = aiesec_page.locator("text='Skills'").locator("..").locator("svg, button").last
-            skills_pencil.click()
-            time.sleep(1.5)
+            if skills_pencil.count() > 0 and skills_pencil.is_visible():
+                try:
+                    skills_pencil.click(timeout=5000)
+                    time.sleep(1.5)
+                except Exception:
+                    pass
 
             for idx, skill_name in enumerate(skills_list):
                 level_name = levels_list[idx] if idx < len(levels_list) else (levels_list[-1] if levels_list else "Beginner")
 
                 skill_dropdowns = aiesec_page.locator("text='Skill'").locator("..").locator("div.ant-select, div[class*='select']")
                 if skill_dropdowns.count() <= idx:
-                    aiesec_page.locator("text=/Add skill/i").first.click()
-                    time.sleep(0.8)
-                    skill_dropdowns = aiesec_page.locator("text='Skill'").locator("..").locator("div.ant-select, div[class*='select']")
+                    add_skill_btn = aiesec_page.get_by_text("Add skill", exact=False).first
+                    if add_skill_btn.count() > 0 and add_skill_btn.is_visible():
+                        add_skill_btn.click()
+                        time.sleep(0.8)
+                        skill_dropdowns = aiesec_page.locator("text='Skill'").locator("..").locator("div.ant-select, div[class*='select']")
 
                 level_dropdowns = aiesec_page.locator("text='Level'").locator("..").locator("div.ant-select, div[class*='select']")
 
-                select_custom_dropdown(skill_dropdowns.nth(idx), skill_name)
-                select_custom_dropdown(level_dropdowns.nth(idx), level_name)
+                if skill_dropdowns.count() > idx:
+                    select_custom_dropdown(skill_dropdowns.nth(idx), skill_name)
+                if level_dropdowns.count() > idx:
+                    select_custom_dropdown(level_dropdowns.nth(idx), level_name)
 
-            aiesec_page.locator("button:has-text('Save')").first.click()
-            time.sleep(2.5)
+            save_skills_btn = aiesec_page.locator("button:has-text('Save')").locator("visible=true").first
+            if save_skills_btn.count() > 0:
+                save_skills_btn.scroll_into_view_if_needed()
+                save_skills_btn.click()
+                time.sleep(2.5)
 
         # 9. Log out
-        menu_btn = aiesec_page.locator("header button, nav button").last
-        menu_btn.click()
-        time.sleep(1)
-        aiesec_page.locator("text=/Log out/i, button:has-text('Log out')").first.click()
-        time.sleep(2)
+        menu_btn = aiesec_page.locator("header button, nav button").locator("visible=true").last
+        if menu_btn.count() > 0:
+            menu_btn.click(timeout=5000)
+            time.sleep(1)
+            logout_btn = aiesec_page.get_by_text("Log out", exact=False).locator("visible=true").first
+            if logout_btn.count() > 0:
+                logout_btn.click(timeout=5000)
+                time.sleep(2)
 
         return temp_email
 
