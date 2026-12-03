@@ -1,0 +1,6 @@
+aiesec-account-bot/
+├── main.py
+├── requirements.txt
+└── .github/
+    └── workflows/
+        └── run_bot.yml
