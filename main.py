@@ -92,7 +92,6 @@ def get_smailpro_email(page) -> str:
         page.goto("https://smailpro.com/", wait_until="domcontentloaded")
         time.sleep(3)
 
-    # Cari input atau teks email di bawah USE QUICKLY
     for _ in range(15):
         email_input = page.locator("input[value*='@']").first
         if email_input.count() > 0:
@@ -100,7 +99,6 @@ def get_smailpro_email(page) -> str:
             if "@" in val:
                 return val
 
-        # Fallback jika dirender sebagai div/span
         text_matches = page.locator("text=/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/").all_inner_texts()
         for t in text_matches:
             t = t.strip()
@@ -113,20 +111,17 @@ def get_smailpro_email(page) -> str:
 
 def create_new_smailpro_email(page):
     page.bring_to_front()
-    # Klik tombol hijau (+) di sebelah kanan input/kotak USE QUICKLY
     plus_btn = page.locator(
         "button.bg-green-500, button.bg-emerald-500, "
         "button[class*='green'], button[class*='emerald'], "
         "button:has(svg.fa-plus), button:has-text('+')"
     ).first
     if plus_btn.count() == 0:
-        # Fallback berdasarkan posisi di sebelah tombol copy
         plus_btn = page.locator("input[value*='@'] ~ button").last
 
     plus_btn.click(timeout=10000)
     time.sleep(1)
 
-    # Klik tombol Create pada modal konfirmasi
     create_btn = page.locator("button:has-text('Create')").first
     create_btn.wait_for(state="visible", timeout=5000)
     create_btn.click()
@@ -138,7 +133,6 @@ def fetch_otp_from_smailpro(page, timeout_sec: int = 90) -> str:
     start_time = time.time()
 
     while time.time() - start_time < timeout_sec:
-        # Klik tombol refresh di sebelah kanan Inbox
         refresh_btn = page.locator("button:has(svg[data-icon='rotate']), button:has(svg.fa-sync), button:has(svg.fa-arrows-rotate)").first
         if refresh_btn.count() > 0:
             try:
@@ -147,7 +141,6 @@ def fetch_otp_from_smailpro(page, timeout_sec: int = 90) -> str:
                 pass
         time.sleep(3)
 
-        # Cek apakah email AIESEC Auth sudah muncul di list inbox
         otp_mail_row = page.locator("text=/is your OTP for AIESEC Auth/i").first
         if otp_mail_row.count() > 0 and otp_mail_row.is_visible():
             row_text = otp_mail_row.inner_text()
@@ -155,7 +148,6 @@ def fetch_otp_from_smailpro(page, timeout_sec: int = 90) -> str:
             if match:
                 return match.group(1)
 
-            # Jika belum terbaca dari judul, klik emailnya untuk membuka modal isi email
             otp_mail_row.click()
             time.sleep(2)
             modal_text = page.locator("body").inner_text()
@@ -173,43 +165,63 @@ def process_row(context, smail_page, row_data: dict) -> str:
         temp_email = get_smailpro_email(smail_page)
         print(f"   -> Menggunakan email: {temp_email}", flush=True)
 
-        # 2-4. Buka aiesec.org -> tutup popup jika ada -> Login -> Masukkan email -> Continue
-        aiesec_page.goto("https://aiesec.org/", wait_until="domcontentloaded")
+        # 2. Langsung ke halaman login/signup AIESEC & hindari redirect Google OAuth
+        aiesec_page.goto("https://auth.aiesec.org/users/sign_in#login", wait_until="domcontentloaded")
         time.sleep(2)
         dismiss_popups(aiesec_page)
 
-        login_btn = aiesec_page.locator("a:has-text('Login'), button:has-text('Login')").first
-        try:
-            login_btn.click(timeout=8000)
-        except Exception:
-            dismiss_popups(aiesec_page)
-            login_btn.click(force=True)
+        for _ in range(3):
+            if "accounts.google.com" in aiesec_page.url or "auth.aiesec.org" not in aiesec_page.url:
+                aiesec_page.goto("https://auth.aiesec.org/users/sign_in#login", wait_until="domcontentloaded")
+                time.sleep(2)
+                dismiss_popups(aiesec_page)
 
-        email_field = aiesec_page.locator("input[type='email'], input[placeholder*='Email' i]").first
-        email_field.wait_for(state="visible", timeout=15000)
-        email_field.fill(temp_email)
-        aiesec_page.locator("button:has-text('Continue')").first.click()
+            email_field = aiesec_page.locator("input[type='email'], input[placeholder*='Email' i], input[name*='email' i]").first
+            email_field.wait_for(state="visible", timeout=15000)
+            email_field.click()
+            email_field.fill(temp_email)
+            time.sleep(0.3)
 
-        # Tunggu halaman OTP muncul
-        aiesec_page.locator("text=/Confirm your email/i").wait_for(state="visible", timeout=15000)
+            # Klik tombol biru "Continue" saja (hindari tombol "Continue with Google")
+            continue_btn = aiesec_page.get_by_role("button", name="Continue", exact=True)
+            if continue_btn.count() == 0:
+                continue_btn = aiesec_page.locator("button:has-text('Continue'):not(:has-text('Google'))").first
+            continue_btn.click()
+            time.sleep(2.5)
 
-        # 5. Ambil OTP dari SmailPro
+            if "accounts.google.com" not in aiesec_page.url:
+                break
+
+        if "accounts.google.com" in aiesec_page.url:
+            raise RuntimeError("Halaman ter-redirect ke Google Sign-in, bukan halaman OTP email.")
+
+        # 3. Tunggu halaman "Confirm your email" / 6 kotak OTP muncul
+        aiesec_page.locator("text=/Confirm your email/i, input[maxlength='1']").first.wait_for(state="visible", timeout=20000)
+
+        # 4. Ambil OTP dari SmailPro
         otp_code = fetch_otp_from_smailpro(smail_page)
         print(f"   -> OTP ditemukan: {otp_code}", flush=True)
 
-        # 6. Masukkan OTP & Verify
+        # 5. Masukkan OTP ke 6 kotak input & Verify
         aiesec_page.bring_to_front()
-        otp_inputs = aiesec_page.locator("input[maxlength='1'], input[type='tel'], input[type='text']")
+        otp_inputs = aiesec_page.locator("input[maxlength='1']")
         if otp_inputs.count() >= 6:
-            for idx, digit in enumerate(otp_code):
+            otp_inputs.first.click()
+            for idx, digit in enumerate(otp_code[:6]):
                 otp_inputs.nth(idx).fill(digit)
+                time.sleep(0.1)
         else:
-            otp_inputs.first.fill(otp_code)
+            fallback_input = aiesec_page.locator("input[type='tel'], input[type='text'], input[type='number']").first
+            fallback_input.click()
+            fallback_input.fill(otp_code)
 
         time.sleep(0.5)
-        aiesec_page.locator("button:has-text('Verify')").first.click()
+        verify_btn = aiesec_page.get_by_role("button", name="Verify", exact=True)
+        if verify_btn.count() == 0:
+            verify_btn = aiesec_page.locator("button:has-text('Verify')").first
+        verify_btn.click()
 
-        # 7. Halaman Create your AIESEC account
+        # 6. Halaman Create your AIESEC account
         aiesec_page.locator("text=/Create your AIESEC account/i").wait_for(state="visible", timeout=20000)
         time.sleep(1)
 
@@ -218,20 +230,20 @@ def process_row(context, smail_page, row_data: dict) -> str:
         aiesec_page.locator("input[type='password'], input[placeholder*='Password' i]").fill(row_data["password"])
         aiesec_page.locator("input[placeholder*='Phone Number' i]").fill(row_data["phone"])
 
-        # Dropdown Country (jika belum Indonesia)
+        # Dropdown Country or Territory (placeholder: "Choose Country or Territory")
         country_box = aiesec_page.locator("text='Country or Territory'").locator("..").locator("div, select").last
         if "Indonesia" not in country_box.inner_text():
             select_custom_dropdown(country_box, "Indonesia")
 
-        # Dropdown Local Office (kolom G)
+        # Dropdown Local Office (placeholder: "Choose Local Office")
         lo_box = aiesec_page.locator("text='Local Office'").locator("..").locator("div, select").last
         select_custom_dropdown(lo_box, row_data["local_office"])
 
-        # Dropdown Referral (kolom H)
+        # Dropdown Referral (placeholder: "Where did you first hear about us?")
         ref_box = aiesec_page.locator("text='Referral'").locator("..").locator("div, select").last
         select_custom_dropdown(ref_box, row_data["referral"])
 
-        # Centang HANYA checkbox kedua (Terms & privacy conditions)
+        # Centang HANYA checkbox kedua ("By signing up, I agree to the terms & privacy conditions.")
         checkboxes = aiesec_page.locator("input[type='checkbox']")
         if checkboxes.count() >= 2:
             if not checkboxes.nth(1).is_checked():
@@ -243,11 +255,10 @@ def process_row(context, smail_page, row_data: dict) -> str:
         aiesec_page.locator("button:has-text('Finish Sign-up')").first.click()
         time.sleep(4)
 
-        # 8-11. Edit Profile Details
+        # 7. Edit Profile Details
         aiesec_page.goto("https://aiesec.org/profile/edit", wait_until="domcontentloaded")
         time.sleep(3)
 
-        # Cari ikon pensil yang sejajar dengan blok Name/Gender
         profile_pencil = aiesec_page.locator("text='Gender'").locator("..").locator("..").locator("svg, button").first
         if profile_pencil.count() > 0:
             profile_pencil.click()
@@ -255,12 +266,10 @@ def process_row(context, smail_page, row_data: dict) -> str:
             aiesec_page.locator("main svg").nth(1).click()
         time.sleep(1.5)
 
-        # Isi Gender (kolom L)
         if row_data["gender"]:
             gender_box = aiesec_page.locator("text='Gender'").locator("..").locator("div, select").last
             select_custom_dropdown(gender_box, row_data["gender"])
 
-        # Isi Date of Birth (kolom I) -> paste & Enter
         if row_data["dob"]:
             dob_input = aiesec_page.locator("input[placeholder*='Birth' i], input[value*='200'], input[value*='199']").first
             if dob_input.count() == 0:
@@ -271,20 +280,17 @@ def process_row(context, smail_page, row_data: dict) -> str:
             aiesec_page.keyboard.press("Enter")
             time.sleep(0.5)
 
-        # Isi Nationality = Indonesia
         nat_box = aiesec_page.locator("text='Nationality'").locator("..").locator("div, select").last
         select_custom_dropdown(nat_box, "Indonesia")
 
-        # Klik Save di pojok kanan atas modal/form
         aiesec_page.locator("button:has-text('Save')").first.click()
         time.sleep(2.5)
 
-        # 12. Edit Skills (kolom M & N - support multiple dipisah koma)
+        # 8. Edit Skills (kolom M & N - support multiple dipisah koma)
         skills_list = [s.strip() for s in row_data["skills"].split(",") if s.strip()]
         levels_list = [l.strip() for l in row_data["levels"].split(",") if l.strip()]
 
         if skills_list:
-            # Klik ikon pensil di baris Skills
             skills_pencil = aiesec_page.locator("text='Skills'").locator("..").locator("svg, button").last
             skills_pencil.click()
             time.sleep(1.5)
@@ -292,7 +298,6 @@ def process_row(context, smail_page, row_data: dict) -> str:
             for idx, skill_name in enumerate(skills_list):
                 level_name = levels_list[idx] if idx < len(levels_list) else (levels_list[-1] if levels_list else "Beginner")
 
-                # Jika skill ke-2 dst, klik "+ Add skill" jika baris belum tersedia
                 skill_dropdowns = aiesec_page.locator("text='Skill'").locator("..").locator("div.ant-select, div[class*='select']")
                 if skill_dropdowns.count() <= idx:
                     aiesec_page.locator("text=/Add skill/i").first.click()
@@ -307,7 +312,7 @@ def process_row(context, smail_page, row_data: dict) -> str:
             aiesec_page.locator("button:has-text('Save')").first.click()
             time.sleep(2.5)
 
-        # 12b. Klik menu tiga baris di kanan atas -> Log out
+        # 9. Log out
         menu_btn = aiesec_page.locator("header button, nav button").last
         menu_btn.click()
         time.sleep(1)
@@ -330,7 +335,7 @@ def main():
 
     with sync_playwright() as p:
         browser = p.chromium.launch(
-            headless=False,  # Dijalankan dengan xvfb-run di GitHub Actions agar lolos anti-bot
+            headless=False,
             args=["--disable-blink-features=AutomationControlled", "--no-sandbox"]
         )
         context = browser.new_context(
@@ -341,25 +346,22 @@ def main():
         smail_page.goto("https://smailpro.com/", wait_until="domcontentloaded")
         time.sleep(3)
 
-        # Loop mulai dari row 4 (index 3 di Python)
         for idx in range(3, len(all_values)):
             row_num = idx + 1
             row = all_values[idx]
-
-            # Pastikan panjang list minimal 15 kolom (sampai O)
             row += [""] * (15 - len(row))
 
-            first_name = row[2].strip()    # Kolom C
-            last_name = row[3].strip()     # Kolom D
-            password = row[4].strip()      # Kolom E
-            phone = clean_phone(row[5])    # Kolom F
-            local_office = row[6].strip()  # Kolom G
-            referral = row[7].strip()      # Kolom H
-            dob = row[8].strip()           # Kolom I
-            status_j = row[9].strip().upper()  # Kolom J
-            gender = row[11].strip()       # Kolom L
-            skills = row[12].strip()       # Kolom M
-            levels = row[13].strip()       # Kolom N
+            first_name = row[2].strip()         # Kolom C
+            last_name = row[3].strip()          # Kolom D
+            password = row[4].strip()           # Kolom E
+            phone = clean_phone(row[5])         # Kolom F
+            local_office = row[6].strip()       # Kolom G
+            referral = row[7].strip()           # Kolom H
+            dob = row[8].strip()                # Kolom I
+            status_j = row[9].strip().upper()   # Kolom J
+            gender = row[11].strip()            # Kolom L
+            skills = row[12].strip()            # Kolom M
+            levels = row[13].strip()            # Kolom N
 
             if not first_name:
                 continue
@@ -385,17 +387,14 @@ def main():
             try:
                 created_email = process_row(context, smail_page, row_data)
 
-                # Update Kolom J -> TRUE dan Kolom O -> Email temporary
                 sheet.update_acell(f"J{row_num}", "TRUE")
                 sheet.update_acell(f"O{row_num}", created_email)
                 print(f"[Row {row_num}] SUKSES! J{row_num}=TRUE, O{row_num}={created_email}", flush=True)
 
-                # 13. Reset email di SmailPro (klik + hijau -> Create) untuk row berikutnya
                 create_new_smailpro_email(smail_page)
 
             except Exception as e:
                 print(f"[Row {row_num}] GAGAL: {e}", flush=True)
-                # Reset email & bersihkan cookies AIESEC sebelum lanjut ke baris berikutnya
                 try:
                     context.clear_cookies()
                     create_new_smailpro_email(smail_page)
