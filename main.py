@@ -63,6 +63,7 @@ def select_custom_dropdown(container, option_text: str):
     option_text = option_text.strip()
     if not option_text:
         return
+    container.scroll_into_view_if_needed()
     container.click()
     time.sleep(0.8)
 
@@ -76,9 +77,9 @@ def select_custom_dropdown(container, option_text: str):
         f"[role='option']:has-text('{option_text}'), "
         f".ant-select-item-option:has-text('{option_text}'), "
         f"li:has-text('{option_text}')"
-    ).last
+    ).locator("visible=true").last
 
-    if option.is_visible(timeout=2000):
+    if option.count() > 0:
         option.click()
     else:
         container.page.keyboard.press("Enter")
@@ -237,15 +238,32 @@ def process_row(context, smail_page, row_data: dict) -> str:
         phone_input.wait_for(state="visible", timeout=15000)
         phone_input.fill(row_data["phone"])
 
-        country_box = aiesec_page.locator("text='Country or Territory'").locator("..").locator("div, select").last
-        if "Indonesia" not in country_box.inner_text():
+        # Dropdown Country or Territory (hindari .invalid-feedback)
+        country_box = aiesec_page.locator(
+            "div.ant-select, div[class*='select'], button[role='combobox'], select"
+        ).filter(has_text="Country or Territory").or_(
+            aiesec_page.get_by_text("Choose Country or Territory", exact=False)
+        ).locator("visible=true").last
+        if country_box.count() > 0 and "Indonesia" not in country_box.inner_text():
             select_custom_dropdown(country_box, "Indonesia")
 
-        lo_box = aiesec_page.locator("text='Local Office'").locator("..").locator("div, select").last
-        select_custom_dropdown(lo_box, row_data["local_office"])
+        # Dropdown Local Office
+        lo_box = aiesec_page.locator(
+            "div.ant-select, div[class*='select'], button[role='combobox'], select"
+        ).filter(has_text="Local Office").or_(
+            aiesec_page.get_by_text("Choose Local Office", exact=False)
+        ).locator("visible=true").last
+        if lo_box.count() > 0:
+            select_custom_dropdown(lo_box, row_data["local_office"])
 
-        ref_box = aiesec_page.locator("text='Referral'").locator("..").locator("div, select").last
-        select_custom_dropdown(ref_box, row_data["referral"])
+        # Dropdown Referral
+        ref_box = aiesec_page.locator(
+            "div.ant-select, div[class*='select'], button[role='combobox'], select"
+        ).filter(has_text="Referral").or_(
+            aiesec_page.get_by_text("Where did you first hear about us?", exact=False)
+        ).locator("visible=true").last
+        if ref_box.count() > 0:
+            select_custom_dropdown(ref_box, row_data["referral"])
 
         checkboxes = aiesec_page.locator("input[type='checkbox']")
         if checkboxes.count() >= 2:
@@ -270,7 +288,7 @@ def process_row(context, smail_page, row_data: dict) -> str:
         time.sleep(1.5)
 
         if row_data["gender"]:
-            gender_box = aiesec_page.locator("text='Gender'").locator("..").locator("div, select").last
+            gender_box = aiesec_page.locator("text='Gender'").locator("..").locator("div, select").locator("visible=true").last
             select_custom_dropdown(gender_box, row_data["gender"])
 
         if row_data["dob"]:
@@ -283,7 +301,7 @@ def process_row(context, smail_page, row_data: dict) -> str:
             aiesec_page.keyboard.press("Enter")
             time.sleep(0.5)
 
-        nat_box = aiesec_page.locator("text='Nationality'").locator("..").locator("div, select").last
+        nat_box = aiesec_page.locator("text='Nationality'").locator("..").locator("div, select").locator("visible=true").last
         select_custom_dropdown(nat_box, "Indonesia")
 
         aiesec_page.locator("button:has-text('Save')").first.click()
