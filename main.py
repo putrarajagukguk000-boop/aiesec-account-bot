@@ -63,30 +63,50 @@ def select_custom_dropdown(container, option_text: str):
     option_text = option_text.strip()
     if not option_text:
         return
+
+    page = container.page
     container.scroll_into_view_if_needed()
     time.sleep(0.2)
     try:
         container.click(timeout=6000)
     except Exception:
         container.click(force=True)
-    time.sleep(0.8)
+    time.sleep(0.7)
 
-    try:
-        container.page.keyboard.type(option_text, delay=45)
-        time.sleep(0.9)
-    except Exception:
-        pass
+    # Fokus ke input pencarian di dalam dropdown jika tersedia
+    search_input = page.locator(
+        ".ant-select-dropdown:visible input, "
+        "[role='listbox']:visible input, "
+        "input[type='search']:visible"
+    ).first
+    if search_input.count() > 0:
+        try:
+            search_input.fill("")
+            search_input.type(option_text, delay=50)
+        except Exception:
+            page.keyboard.type(option_text, delay=50)
+    else:
+        try:
+            page.keyboard.type(option_text, delay=50)
+        except Exception:
+            pass
 
-    option = container.page.locator(
-        f"[role='option']:has-text('{option_text}'), "
-        f".ant-select-item-option:has-text('{option_text}'), "
-        f"li:has-text('{option_text}')"
-    ).locator("visible=true").last
+    time.sleep(0.9)
+
+    option = page.locator(
+        f".ant-select-dropdown:visible .ant-select-item-option:has-text('{option_text}'), "
+        f"[role='option']:visible:has-text('{option_text}'), "
+        f"li:visible:has-text('{option_text}')"
+    ).first
 
     if option.count() > 0:
-        option.click()
+        try:
+            option.scroll_into_view_if_needed()
+            option.click(timeout=5000)
+        except Exception:
+            option.click(force=True)
     else:
-        container.page.keyboard.press("Enter")
+        page.keyboard.press("Enter")
     time.sleep(0.6)
 
 
@@ -245,7 +265,7 @@ def process_row(context, smail_page, row_data: dict) -> str:
         # Pilih Country or Territory -> Indonesia
         country_box = aiesec_page.locator(
             "div.ant-select, div[class*='select'], button[role='combobox'], select"
-        ).filter(has_text=re.compile(r"Country or Territory|Choose Country|United States|Indonesia", re.I)).locator("visible=true").last
+        ).filter(has_text=re.compile(r"Country or Territory|Choose Country|United States|United Kingdom|Indonesia", re.I)).locator("visible=true").last
         if country_box.count() > 0:
             select_custom_dropdown(country_box, "Indonesia")
 
@@ -494,8 +514,8 @@ def main():
                 try:
                     context.clear_cookies()
                     create_new_smailpro_email(smail_page)
-                except Exception:
-                    pass
+                except Exception as sm_err:
+                    print(f"   -> Gagal buat email SmailPro baru: {sm_err}", flush=True)
 
         browser.close()
 
