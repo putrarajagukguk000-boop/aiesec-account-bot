@@ -4,7 +4,7 @@ import json
 import time
 import gspread
 from google.oauth2.service_account import Credentials
-from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import sync_playwright
 
 SPREADSHEET_ID = "1CdmmoWtn8wB19gz9LiEgojxHSCwUruEo1IM-5u6E2NM"
 SHEET_NAME = "Central Data"
@@ -224,10 +224,18 @@ def process_row(context, smail_page, row_data: dict) -> str:
         aiesec_page.locator("text=/Create your AIESEC account/i").wait_for(state="visible", timeout=20000)
         time.sleep(1)
 
-        aiesec_page.locator("input[placeholder*='First Name' i]").fill(row_data["first_name"])
-        aiesec_page.locator("input[placeholder*='Last Name' i]").fill(row_data["last_name"])
-        aiesec_page.locator("input[type='password'], input[placeholder*='Password' i]").fill(row_data["password"])
-        aiesec_page.locator("input[placeholder*='Phone Number' i]").fill(row_data["phone"])
+        aiesec_page.locator("input[placeholder*='First Name' i], input[name*='first' i]").first.fill(row_data["first_name"])
+        aiesec_page.locator("input[placeholder*='Last Name' i], input[name*='last' i]").first.fill(row_data["last_name"])
+        aiesec_page.locator("input[type='password'], input[placeholder*='Password' i], input[name*='password' i]").first.fill(row_data["password"])
+
+        phone_input = aiesec_page.locator(
+            "input[placeholder*='Phone' i], "
+            "input[type='tel'], "
+            "input[name*='phone' i], "
+            "input[id*='phone' i]"
+        ).first
+        phone_input.wait_for(state="visible", timeout=15000)
+        phone_input.fill(row_data["phone"])
 
         country_box = aiesec_page.locator("text='Country or Territory'").locator("..").locator("div, select").last
         if "Indonesia" not in country_box.inner_text():
