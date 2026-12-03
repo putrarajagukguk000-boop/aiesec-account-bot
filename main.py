@@ -14,7 +14,7 @@ def connect_sheet():
     creds_json = os.environ.get("GOOGLE_CREDENTIALS")
     if not creds_json:
         raise ValueError("Environment variable GOOGLE_CREDENTIALS tidak ditemukan!")
-    
+
     creds_dict = json.loads(creds_json)
     scopes = [
         "https://www.googleapis.com/auth/spreadsheets",
@@ -65,15 +65,13 @@ def select_custom_dropdown(container, option_text: str):
         return
     container.click()
     time.sleep(0.8)
-    
-    # Coba ketik jika dropdown mendukung pencarian
+
     try:
         container.page.keyboard.type(option_text, delay=40)
         time.sleep(0.8)
     except Exception:
         pass
 
-    # Cari elemen opsi yang muncul di layar
     option = container.page.locator(
         f"[role='option']:has-text('{option_text}'), "
         f".ant-select-item-option:has-text('{option_text}'), "
@@ -182,7 +180,6 @@ def process_row(context, smail_page, row_data: dict) -> str:
             email_field.fill(temp_email)
             time.sleep(0.3)
 
-            # Klik tombol biru "Continue" saja (hindari tombol "Continue with Google")
             continue_btn = aiesec_page.get_by_role("button", name="Continue", exact=True)
             if continue_btn.count() == 0:
                 continue_btn = aiesec_page.locator("button:has-text('Continue'):not(:has-text('Google'))").first
@@ -196,13 +193,15 @@ def process_row(context, smail_page, row_data: dict) -> str:
             raise RuntimeError("Halaman ter-redirect ke Google Sign-in, bukan halaman OTP email.")
 
         # 3. Tunggu halaman "Confirm your email" / 6 kotak OTP muncul
-        aiesec_page.locator("text=/Confirm your email/i, input[maxlength='1']").first.wait_for(state="visible", timeout=20000)
+        aiesec_page.get_by_text("Confirm your email", exact=False).or_(
+            aiesec_page.locator("input[maxlength='1']").first
+        ).first.wait_for(state="visible", timeout=20000)
 
         # 4. Ambil OTP dari SmailPro
         otp_code = fetch_otp_from_smailpro(smail_page)
         print(f"   -> OTP ditemukan: {otp_code}", flush=True)
 
-        # 5. Masukkan OTP ke 6 kotak input & Verify
+        # 5. Masukkan OTP ke 6 kotak input & klik Verify
         aiesec_page.bring_to_front()
         otp_inputs = aiesec_page.locator("input[maxlength='1']")
         if otp_inputs.count() >= 6:
@@ -230,20 +229,16 @@ def process_row(context, smail_page, row_data: dict) -> str:
         aiesec_page.locator("input[type='password'], input[placeholder*='Password' i]").fill(row_data["password"])
         aiesec_page.locator("input[placeholder*='Phone Number' i]").fill(row_data["phone"])
 
-        # Dropdown Country or Territory (placeholder: "Choose Country or Territory")
         country_box = aiesec_page.locator("text='Country or Territory'").locator("..").locator("div, select").last
         if "Indonesia" not in country_box.inner_text():
             select_custom_dropdown(country_box, "Indonesia")
 
-        # Dropdown Local Office (placeholder: "Choose Local Office")
         lo_box = aiesec_page.locator("text='Local Office'").locator("..").locator("div, select").last
         select_custom_dropdown(lo_box, row_data["local_office"])
 
-        # Dropdown Referral (placeholder: "Where did you first hear about us?")
         ref_box = aiesec_page.locator("text='Referral'").locator("..").locator("div, select").last
         select_custom_dropdown(ref_box, row_data["referral"])
 
-        # Centang HANYA checkbox kedua ("By signing up, I agree to the terms & privacy conditions.")
         checkboxes = aiesec_page.locator("input[type='checkbox']")
         if checkboxes.count() >= 2:
             if not checkboxes.nth(1).is_checked():
@@ -286,7 +281,7 @@ def process_row(context, smail_page, row_data: dict) -> str:
         aiesec_page.locator("button:has-text('Save')").first.click()
         time.sleep(2.5)
 
-        # 8. Edit Skills (kolom M & N - support multiple dipisah koma)
+        # 8. Edit Skills
         skills_list = [s.strip() for s in row_data["skills"].split(",") if s.strip()]
         levels_list = [l.strip() for l in row_data["levels"].split(",") if l.strip()]
 
@@ -351,17 +346,17 @@ def main():
             row = all_values[idx]
             row += [""] * (15 - len(row))
 
-            first_name = row[2].strip()         # Kolom C
-            last_name = row[3].strip()          # Kolom D
-            password = row[4].strip()           # Kolom E
-            phone = clean_phone(row[5])         # Kolom F
-            local_office = row[6].strip()       # Kolom G
-            referral = row[7].strip()           # Kolom H
-            dob = row[8].strip()                # Kolom I
-            status_j = row[9].strip().upper()   # Kolom J
-            gender = row[11].strip()            # Kolom L
-            skills = row[12].strip()            # Kolom M
-            levels = row[13].strip()            # Kolom N
+            first_name = row[2].strip()
+            last_name = row[3].strip()
+            password = row[4].strip()
+            phone = clean_phone(row[5])
+            local_office = row[6].strip()
+            referral = row[7].strip()
+            dob = row[8].strip()
+            status_j = row[9].strip().upper()
+            gender = row[11].strip()
+            skills = row[12].strip()
+            levels = row[13].strip()
 
             if not first_name:
                 continue
