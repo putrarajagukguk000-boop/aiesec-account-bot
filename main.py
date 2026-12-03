@@ -238,7 +238,6 @@ def process_row(context, smail_page, row_data: dict) -> str:
         phone_input.wait_for(state="visible", timeout=15000)
         phone_input.fill(row_data["phone"])
 
-        # Dropdown Country or Territory (hindari .invalid-feedback)
         country_box = aiesec_page.locator(
             "div.ant-select, div[class*='select'], button[role='combobox'], select"
         ).filter(has_text="Country or Territory").or_(
@@ -247,7 +246,6 @@ def process_row(context, smail_page, row_data: dict) -> str:
         if country_box.count() > 0 and "Indonesia" not in country_box.inner_text():
             select_custom_dropdown(country_box, "Indonesia")
 
-        # Dropdown Local Office
         lo_box = aiesec_page.locator(
             "div.ant-select, div[class*='select'], button[role='combobox'], select"
         ).filter(has_text="Local Office").or_(
@@ -256,7 +254,6 @@ def process_row(context, smail_page, row_data: dict) -> str:
         if lo_box.count() > 0:
             select_custom_dropdown(lo_box, row_data["local_office"])
 
-        # Dropdown Referral
         ref_box = aiesec_page.locator(
             "div.ant-select, div[class*='select'], button[role='combobox'], select"
         ).filter(has_text="Referral").or_(
@@ -265,15 +262,26 @@ def process_row(context, smail_page, row_data: dict) -> str:
         if ref_box.count() > 0:
             select_custom_dropdown(ref_box, row_data["referral"])
 
-        checkboxes = aiesec_page.locator("input[type='checkbox']")
-        if checkboxes.count() >= 2:
-            if not checkboxes.nth(1).is_checked():
-                checkboxes.nth(1).check(force=True)
-        else:
-            aiesec_page.locator("text=/By signing up, I agree/i").click()
+        terms_cb = aiesec_page.locator("#terms").first
+        if terms_cb.count() == 0:
+            checkboxes = aiesec_page.locator("input[type='checkbox']")
+            terms_cb = checkboxes.nth(1) if checkboxes.count() >= 2 else checkboxes.first
+
+        terms_cb.scroll_into_view_if_needed()
+        time.sleep(0.3)
+        if not terms_cb.is_checked():
+            try:
+                terms_cb.check(force=True)
+            except Exception:
+                terms_label = aiesec_page.locator("label[for='terms'], text=/By signing up, I agree/i").first
+                terms_label.scroll_into_view_if_needed()
+                terms_label.click(force=True)
 
         time.sleep(0.5)
-        aiesec_page.locator("button:has-text('Finish Sign-up')").first.click()
+        finish_btn = aiesec_page.locator("button:has-text('Finish Sign-up')").first
+        finish_btn.wait_for(state="visible", timeout=15000)
+        finish_btn.scroll_into_view_if_needed()
+        finish_btn.click()
         time.sleep(4)
 
         # 7. Edit Profile Details
