@@ -1,0 +1,31 @@
+name: Run AIESEC Account Automation
+
+on:
+  workflow_dispatch: # Bisa dijalankan manual kapan saja lewat tombol "Run workflow"
+
+jobs:
+  run-automation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          playwright install chromium
+          playwright install-deps chromium
+
+      - name: Run Playwright Script
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: |
+          xvfb-run --auto-servernum --server-args="-screen 0 1366x768x24" python main.py
