@@ -262,6 +262,9 @@ def process_row(context, smail_page, row_data: dict) -> str:
         if ref_box.count() > 0:
             select_custom_dropdown(ref_box, row_data["referral"])
 
+        aiesec_page.keyboard.press("Escape")
+        time.sleep(0.3)
+
         terms_cb = aiesec_page.locator("#terms").first
         if terms_cb.count() == 0:
             checkboxes = aiesec_page.locator("input[type='checkbox']")
@@ -283,17 +286,22 @@ def process_row(context, smail_page, row_data: dict) -> str:
             terms_label.click(force=True)
 
         aiesec_page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-        time.sleep(0.5)
+        time.sleep(0.6)
 
-        finish_btn = aiesec_page.locator(
-            "button:has-text('Finish Sign-up'), "
-            "button:has-text('Finish Sign up'), "
-            "button:has-text('Finish'), "
-            "button[type='submit']"
-        ).locator("visible=true").last
-        finish_btn.wait_for(state="visible", timeout=15000)
+        finish_btn = aiesec_page.get_by_text("Finish Sign-up", exact=False).or_(
+            aiesec_page.get_by_text("Finish Sign up", exact=False)
+        ).or_(
+            aiesec_page.locator("button[type='submit'], input[type='submit'], [role='button']").filter(
+                has_text=re.compile(r"finish|sign.?up", re.I)
+            )
+        ).first
+
         finish_btn.scroll_into_view_if_needed()
-        finish_btn.click()
+        time.sleep(0.3)
+        try:
+            finish_btn.click(timeout=8000)
+        except Exception:
+            finish_btn.click(force=True)
         time.sleep(4)
 
         # 7. Edit Profile Details
