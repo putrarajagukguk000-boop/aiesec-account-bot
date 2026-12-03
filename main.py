@@ -130,27 +130,43 @@ def select_custom_dropdown(container, option_text: str):
     time.sleep(0.6)
 
 
-def select_country_indonesia(page):
-    """Memilih Indonesia pada field Country or Territory."""
-    field_block = page.locator("div, section, form").filter(
-        has_text=re.compile(r"Country or Territory", re.I)
-    ).last
+def set_select2_by_text(page, select_id: str, target_text: str):
+    """Memilih opsi pada <select> Select2 berdasarkan teks opsi dan memicu event change."""
+    target_text = target_text.strip()
+    if not target_text:
+        return
 
-    select_el = field_block.locator("select").first
-    if select_el.count() > 0:
-        select_el.scroll_into_view_if_needed()
-        try:
-            select_el.select_option(label="Indonesia")
-            time.sleep(0.6)
-            return
-        except Exception:
-            pass
+    matched_val = page.evaluate("""({ selectId, targetText }) => {
+        const sel = document.getElementById(selectId);
+        if (!sel) return null;
+        const lower = targetText.toLowerCase();
+        const opt = Array.from(sel.options).find(o => (o.text || '').toLowerCase().includes(lower));
+        if (!opt) return null;
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event('input', { bubbles: true }));
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        if (window.jQuery) {
+            window.jQuery(sel).val(opt.value).trigger('change');
+        }
+        return opt.value;
+    }""", {"selectId": select_id, "targetText": target_text})
 
-    country_box = field_block.locator(
-        ".ant-select-selector, div.ant-select, button[role='combobox'], [class*='select']"
-    ).locator("visible=true").last
-    if country_box.count() > 0:
-        select_custom_dropdown(country_box, "Indonesia")
+    if matched_val:
+        time.sleep(1.0)
+        return
+
+    # Fallback lewat UI Select2 jika opsi belum ter-render di DOM select
+    select2_box = page.locator(f"#select2-{select_id}-container").first
+    if select2_box.count() > 0:
+        select2_box.scroll_into_view_if_needed()
+        select2_box.click(force=True)
+        time.sleep(0.6)
+        search_box = page.locator(".select2-search__field:visible").first
+        if search_box.count() > 0:
+            search_box.fill(target_text)
+            time.sleep(0.8)
+            page.keyboard.press("Enter")
+            time.sleep(0.8)
 
 
 def get_smailpro_email(page) -> str:
@@ -305,19 +321,18 @@ def process_row(context, smail_page, row_data: dict) -> str:
         phone_input.wait_for(state="visible", timeout=15000)
         phone_input.fill(row_data["phone"])
 
-        # Pilih Country or Territory -> Indonesia
-        select_country_indonesia(aiesec_page)
+        # Pilih Country -> Indonesia pada Select2 #country
+        set_select2_by_text(aiesec_page, "country", "Indonesia")
+        time.sleep(1.0)
 
-        # Pilih Local Office
-        lo_box = aiesec_page.locator(
-            "div.ant-select, div[class*='select'], button[role='combobox'], select"
-        ).filter(has_text=re.compile(r"Local Office|Choose Local Office", re.I)).locator("visible=true").last
-        if lo_box.count() > 0:
-            select_custom_dropdown(lo_box, row_data["local_office"])
+        # Pilih Local Office pada #lc_dropdown
+        if row_data["local_office"]:
+            set_select2_by_text(aiesec_page, "lc_dropdown", row_data["local_office"])
+            time.sleep(0.6)
 
-        # Pilih Referral
+        # Pilih Referral jika ada
         ref_box = aiesec_page.locator(
-            "div.ant-select, div[class*='select'], button[role='combobox'], select"
+            "div.ant-select, div[class*='select'], button[role='combobox'], select:not(#country):not(#lc_dropdown)"
         ).filter(has_text=re.compile(r"Referral|Where did you first hear", re.I)).locator("visible=true").last
         if ref_box.count() > 0:
             select_custom_dropdown(ref_box, row_data["referral"])
@@ -347,28 +362,6 @@ def process_row(context, smail_page, row_data: dict) -> str:
 
         aiesec_page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
         time.sleep(0.6)
-
-        # --- DEBUG: cek elemen Country sebelum Finish Sign-up ---
-        try:
-            country_info = aiesec_page.evaluate("""() => {
-                const labels = Array.from(document.querySelectorAll('label, div, span, p'));
-                const target = labels.find(el => /country or territory/i.test(el.innerText || '') && (el.innerText || '').length < 80);
-                if (!target) return 'Label Country tidak ketemu';
-                const box = target.parentElement;
-                const selects = Array.from(document.querySelectorAll('select')).map(s => ({
-                    id: s.id, name: s.name, value: s.value,
-                    options: Array.from(s.options).slice(0, 5).map(o => o.text)
-                }));
-                return {
-                    targetTag: target.tagName,
-                    targetClass: target.className,
-                    boxHtml: box ? box.innerHTML.slice(0, 600) : '',
-                    selects: selects
-                };
-            }""")
-            print("   [DEBUG COUNTRY]:", country_info, flush=True)
-        except Exception as dbg_e:
-            print("   [DEBUG ERR]:", dbg_e, flush=True)
 
         finish_btn = aiesec_page.get_by_text("Finish Sign-up", exact=False).or_(
             aiesec_page.get_by_text("Finish Sign up", exact=False)
