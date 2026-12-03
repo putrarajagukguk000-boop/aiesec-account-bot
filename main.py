@@ -64,12 +64,16 @@ def select_custom_dropdown(container, option_text: str):
     if not option_text:
         return
     container.scroll_into_view_if_needed()
-    container.click()
+    time.sleep(0.2)
+    try:
+        container.click(timeout=6000)
+    except Exception:
+        container.click(force=True)
     time.sleep(0.8)
 
     try:
-        container.page.keyboard.type(option_text, delay=40)
-        time.sleep(0.8)
+        container.page.keyboard.type(option_text, delay=45)
+        time.sleep(0.9)
     except Exception:
         pass
 
@@ -83,7 +87,7 @@ def select_custom_dropdown(container, option_text: str):
         option.click()
     else:
         container.page.keyboard.press("Enter")
-    time.sleep(0.5)
+    time.sleep(0.6)
 
 
 def get_smailpro_email(page) -> str:
@@ -238,27 +242,24 @@ def process_row(context, smail_page, row_data: dict) -> str:
         phone_input.wait_for(state="visible", timeout=15000)
         phone_input.fill(row_data["phone"])
 
+        # Pilih Country or Territory -> Indonesia
         country_box = aiesec_page.locator(
             "div.ant-select, div[class*='select'], button[role='combobox'], select"
-        ).filter(has_text="Country or Territory").or_(
-            aiesec_page.get_by_text("Choose Country or Territory", exact=False)
-        ).locator("visible=true").last
-        if country_box.count() > 0 and "Indonesia" not in country_box.inner_text():
+        ).filter(has_text=re.compile(r"Country or Territory|Choose Country|United States|Indonesia", re.I)).locator("visible=true").last
+        if country_box.count() > 0:
             select_custom_dropdown(country_box, "Indonesia")
 
+        # Pilih Local Office
         lo_box = aiesec_page.locator(
             "div.ant-select, div[class*='select'], button[role='combobox'], select"
-        ).filter(has_text="Local Office").or_(
-            aiesec_page.get_by_text("Choose Local Office", exact=False)
-        ).locator("visible=true").last
+        ).filter(has_text=re.compile(r"Local Office|Choose Local Office", re.I)).locator("visible=true").last
         if lo_box.count() > 0:
             select_custom_dropdown(lo_box, row_data["local_office"])
 
+        # Pilih Referral
         ref_box = aiesec_page.locator(
             "div.ant-select, div[class*='select'], button[role='combobox'], select"
-        ).filter(has_text="Referral").or_(
-            aiesec_page.get_by_text("Where did you first hear about us?", exact=False)
-        ).locator("visible=true").last
+        ).filter(has_text=re.compile(r"Referral|Where did you first hear", re.I)).locator("visible=true").last
         if ref_box.count() > 0:
             select_custom_dropdown(ref_box, row_data["referral"])
 
