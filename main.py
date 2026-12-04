@@ -409,7 +409,6 @@ def process_row(context, smail_page, row_data: dict) -> str:
         dismiss_popups(aiesec_page)
         print(f"   -> Buka /profile/edit (URL: {aiesec_page.url})", flush=True)
 
-        # Klik tombol pensil pertama (ant-btn-link p-0) untuk membuka edit Personal/Profile Details
         pencil_btns = aiesec_page.locator("main button.ant-btn-link.p-0").locator("visible=true")
         if pencil_btns.count() > 0:
             try:
@@ -421,11 +420,15 @@ def process_row(context, smail_page, row_data: dict) -> str:
                 print(f"   -> Gagal klik pensil profil: {e}", flush=True)
 
         if row_data["gender"]:
-            gender_box = aiesec_page.locator("div.ant-select, select").filter(
-                has_text=re.compile(r"Gender|Male|Female|Prefer not", re.I)
-            ).locator("visible=true").last
+            gender_box = aiesec_page.locator("main div, main section").filter(
+                has_text=re.compile(r"^\s*Gender\s*$", re.I)
+            ).locator("..").locator("div.ant-select, select").locator("visible=true").first
             if gender_box.count() > 0:
-                select_custom_dropdown(gender_box, row_data["gender"])
+                try:
+                    select_custom_dropdown(gender_box, row_data["gender"])
+                    print(f"   -> Gender dipilih: {row_data['gender']}", flush=True)
+                except Exception as e:
+                    print(f"   -> Gagal pilih Gender: {e}", flush=True)
 
         if row_data["dob"]:
             dob_formatted = normalize_dob(row_data["dob"])
@@ -443,14 +446,19 @@ def process_row(context, smail_page, row_data: dict) -> str:
             else:
                 print(f"   -> DOB input tidak ditemukan (nilai: {dob_formatted})", flush=True)
 
-        nat_box = aiesec_page.locator("div.ant-select, select").filter(
-            has_text=re.compile(r"Nationality|Indonesia", re.I)
-        ).locator("visible=true").last
-        if nat_box.count() > 0:
-            try:
-                select_custom_dropdown(nat_box, "Indonesia")
-            except Exception:
-                pass
+        # Pilih Nationality -> Indonesia pada dropdown di dekat label Nationality
+        nat_label = aiesec_page.get_by_text("Nationality", exact=False).first
+        if nat_label.count() > 0:
+            nat_container = nat_label.locator("xpath=ancestor::*[contains(@class,'ant-form-item') or contains(@class,'col') or contains(@class,'form') or contains(@class,'space-y')][1]").first
+            if nat_container.count() == 0:
+                nat_container = nat_label.locator("..").locator("..")
+            nat_select = nat_container.locator("div.ant-select, select").locator("visible=true").first
+            if nat_select.count() > 0:
+                try:
+                    select_custom_dropdown(nat_select, "Indonesia")
+                    print("   -> Nationality dipilih: Indonesia", flush=True)
+                except Exception as e:
+                    print(f"   -> Gagal pilih Nationality: {e}", flush=True)
 
         save_profile_btn = aiesec_page.locator("button:has-text('Save')").locator("visible=true").first
         if save_profile_btn.count() > 0:
@@ -464,54 +472,45 @@ def process_row(context, smail_page, row_data: dict) -> str:
         levels_list = [l.strip() for l in row_data["levels"].split(",") if l.strip()]
 
         if skills_list:
-            # Cari tombol pensil di dalam kartu/seksi yang mengandung teks 'Skills'
-            skills_card = aiesec_page.locator("main div, main section").filter(
-                has_text=re.compile(r"\bSkills\b", re.I)
-            ).last
-            skills_pencil = skills_card.locator("button.ant-btn-link.p-0, button:has(svg)").locator("visible=true").first
-            if skills_pencil.count() > 0:
-                try:
-                    skills_pencil.scroll_into_view_if_needed()
-                    skills_pencil.click(timeout=5000)
-                    time.sleep(1.5)
-                    print("   -> Klik pensil Skills", flush=True)
-                except Exception as e:
-                    print(f"   -> Gagal klik pensil Skills: {e}", flush=True)
+            # Cari heading/label 'Skills' lalu klik tombol pensil di header terdekatnya
+            skills_heading = aiesec_page.locator("main h1, main h2, main h3, main h4, main div, main span").filter(
+                has_text=re.compile(r"^\s*Skills\s*$", re.I)
+            ).first
+            if skills_heading.count() > 0:
+                skills_header = skills_heading.locator("xpath=ancestor::*[.//*[self::button or self::svg]][1]").first
+                skills_pencil = skills_header.locator("button.ant-btn-link.p-0, button:has(svg)").locator("visible=true").first
+                if skills_pencil.count() > 0:
+                    try:
+                        skills_pencil.scroll_into_view_if_needed()
+                        skills_pencil.click(force=True)
+                        time.sleep(1.5)
+                        print("   -> Klik pensil Skills", flush=True)
+                    except Exception as e:
+                        print(f"   -> Gagal klik pensil Skills: {e}", flush=True)
 
             for idx, skill_name in enumerate(skills_list):
                 level_name = levels_list[idx] if idx < len(levels_list) else (levels_list[-1] if levels_list else "Beginner")
 
                 add_skill_btn = aiesec_page.locator("button:has-text('Add skill'), button:has-text('Add Skill'), a:has-text('Add skill')").locator("visible=true").first
-                skill_dropdowns = aiesec_page.locator("div.ant-select").locator("visible=true")
-
-                # Klik Add skill bila perlu menambah baris skill baru
                 if add_skill_btn.count() > 0 and idx > 0:
                     add_skill_btn.click(force=True)
                     time.sleep(0.8)
 
-                # Cari dropdown skill & level yang baru/kosong
-                empty_skill_box = aiesec_page.locator("div.ant-select").filter(
-                    has_text=re.compile(r"Select skill|Choose skill|Skill", re.I)
-                ).locator("visible=true").last
-                if empty_skill_box.count() > 0:
-                    select_custom_dropdown(empty_skill_box, skill_name)
-                elif skill_dropdowns.count() >= 2:
-                    select_custom_dropdown(skill_dropdowns.nth(-2), skill_name)
-
-                empty_level_box = aiesec_page.locator("div.ant-select").filter(
-                    has_text=re.compile(r"Select level|Choose level|Level", re.I)
-                ).locator("visible=true").last
-                if empty_level_box.count() > 0:
-                    select_custom_dropdown(empty_level_box, level_name)
-                elif skill_dropdowns.count() >= 1:
-                    select_custom_dropdown(skill_dropdowns.last, level_name)
+                visible_selects = aiesec_page.locator("main div.ant-select").locator("visible=true")
+                if visible_selects.count() >= 2:
+                    try:
+                        select_custom_dropdown(visible_selects.nth(-2), skill_name)
+                        select_custom_dropdown(visible_selects.nth(-1), level_name)
+                        print(f"   -> Skill ditambahkan: {skill_name} ({level_name})", flush=True)
+                    except Exception as e:
+                        print(f"   -> Gagal set skill {skill_name}: {e}", flush=True)
 
             save_skills_btn = aiesec_page.locator("button:has-text('Save')").locator("visible=true").last
             if save_skills_btn.count() > 0:
                 save_skills_btn.scroll_into_view_if_needed()
                 save_skills_btn.click(force=True)
                 time.sleep(2.5)
-                print(f"   -> Proses skills selesai: {skills_list}", flush=True)
+                print(f"   -> Klik Save skills ({skills_list})", flush=True)
 
         # 9. Log out
         menu_btn = aiesec_page.locator("header button, nav button").locator("visible=true").last
