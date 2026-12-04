@@ -377,7 +377,6 @@ def process_row(context, smail_page, row_data: dict) -> str:
         except Exception:
             finish_btn.click(force=True)
 
-        # Tunggu sebentar agar proses sign-up & redirect berjalan
         for _ in range(10):
             time.sleep(1)
             if "users/sign_up" not in aiesec_page.url:
@@ -389,6 +388,7 @@ def process_row(context, smail_page, row_data: dict) -> str:
         aiesec_page.goto("https://aiesec.org/profile/edit", wait_until="domcontentloaded")
         time.sleep(4)
         dismiss_popups(aiesec_page)
+        print(f"   -> Buka /profile/edit (URL: {aiesec_page.url})", flush=True)
 
         profile_pencil = aiesec_page.locator("text='Gender'").locator("..").locator("..").locator("svg, button").first
         if profile_pencil.count() > 0 and profile_pencil.is_visible():
@@ -412,7 +412,7 @@ def process_row(context, smail_page, row_data: dict) -> str:
                 select_custom_dropdown(gender_box, row_data["gender"])
 
         if row_data["dob"]:
-            dob_input = aiesec_page.locator("input[placeholder*='Birth' i], input[value*='200'], input[value*='199']").first
+            dob_input = aiesec_page.locator("input[placeholder*='Birth' i], input[type='date'], input[value*='200'], input[value*='199']").first
             if dob_input.count() == 0:
                 dob_input = aiesec_page.locator("text='Date of Birth'").locator("..").locator("input").first
             if dob_input.count() > 0 and dob_input.is_visible():
@@ -421,6 +421,9 @@ def process_row(context, smail_page, row_data: dict) -> str:
                 time.sleep(0.5)
                 aiesec_page.keyboard.press("Enter")
                 time.sleep(0.5)
+                print(f"   -> DOB diisi: {row_data['dob']}", flush=True)
+            else:
+                print(f"   -> DOB input tidak terlihat/ditemukan (nilai sheet: {row_data['dob']})", flush=True)
 
         nat_box = aiesec_page.locator("text='Nationality'").locator("..").locator("div, select").locator("visible=true").last
         if nat_box.count() > 0:
@@ -431,6 +434,7 @@ def process_row(context, smail_page, row_data: dict) -> str:
             save_profile_btn.scroll_into_view_if_needed()
             save_profile_btn.click()
             time.sleep(2.5)
+            print("   -> Klik Save profil", flush=True)
 
         # 8. Edit Skills
         skills_list = [s.strip() for s in row_data["skills"].split(",") if s.strip()]
@@ -468,6 +472,7 @@ def process_row(context, smail_page, row_data: dict) -> str:
                 save_skills_btn.scroll_into_view_if_needed()
                 save_skills_btn.click()
                 time.sleep(2.5)
+                print(f"   -> Proses skills selesai: {skills_list}", flush=True)
 
         # 9. Log out
         menu_btn = aiesec_page.locator("header button, nav button").locator("visible=true").last
