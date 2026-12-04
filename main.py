@@ -192,20 +192,27 @@ def get_smailpro_email(page) -> str:
 
 def create_new_smailpro_email(page):
     page.bring_to_front()
-    plus_btn = page.locator(
-        "button.bg-green-500, button.bg-emerald-500, "
-        "button[class*='green'], button[class*='emerald'], "
-        "button:has(svg.fa-plus), button:has-text('+')"
-    ).first
+    # Bersihkan overlay iklan Google dengan reload ringan jika perlu
+    if page.locator("ins[data-vignette-loaded='true'], iframe[id*='google_ads_iframe']").count() > 0:
+        page.goto("https://smailpro.com/", wait_until="domcontentloaded")
+        time.sleep(2.5)
+
+    plus_btn = page.locator("button[title='Create temporary email'], button.bg-green-700, button.bg-green-500").first
     if plus_btn.count() == 0:
         plus_btn = page.locator("input[value*='@'] ~ button").last
 
-    plus_btn.click(timeout=10000)
-    time.sleep(1)
+    try:
+        plus_btn.click(timeout=5000)
+    except Exception:
+        page.goto("https://smailpro.com/", wait_until="domcontentloaded")
+        time.sleep(2.5)
+        plus_btn = page.locator("button[title='Create temporary email'], button.bg-green-700, button.bg-green-500").first
+        plus_btn.click(force=True)
 
+    time.sleep(1)
     create_btn = page.locator("button:has-text('Create')").first
     create_btn.wait_for(state="visible", timeout=5000)
-    create_btn.click()
+    create_btn.click(force=True)
     time.sleep(2.5)
 
 
@@ -320,16 +327,13 @@ def process_row(context, smail_page, row_data: dict) -> str:
         phone_input.wait_for(state="visible", timeout=15000)
         phone_input.fill(row_data["phone"])
 
-        # Pilih Country -> Indonesia pada Select2 #country
         set_select2_by_text(aiesec_page, "country", "Indonesia")
         time.sleep(1.0)
 
-        # Pilih Local Office pada #lc_dropdown
         if row_data["local_office"]:
             set_select2_by_text(aiesec_page, "lc_dropdown", row_data["local_office"])
             time.sleep(0.6)
 
-        # Pilih Referral jika ada
         ref_box = aiesec_page.locator(
             "div.ant-select, div[class*='select'], button[role='combobox'], select:not(#country):not(#lc_dropdown)"
         ).filter(has_text=re.compile(r"Referral|Where did you first hear", re.I)).locator("visible=true").last
@@ -377,18 +381,37 @@ def process_row(context, smail_page, row_data: dict) -> str:
         except Exception:
             finish_btn.click(force=True)
 
-        for _ in range(10):
+        # Tunggu sampai redirect OAuth selesai dan mendarat di aiesec.org (bukan auth.aiesec.org)
+        for _ in range(15):
             time.sleep(1)
-            if "users/sign_up" not in aiesec_page.url:
+            if "aiesec.org" in aiesec_page.url and "auth.aiesec.org" not in aiesec_page.url and "/auth?" not in aiesec_page.url:
                 break
 
-        time.sleep(3)
+        time.sleep(2)
 
         # 7. Edit Profile Details
         aiesec_page.goto("https://aiesec.org/profile/edit", wait_until="domcontentloaded")
         time.sleep(4)
         dismiss_popups(aiesec_page)
         print(f"   -> Buka /profile/edit (URL: {aiesec_page.url})", flush=True)
+
+        # --- DEBUG STRUKTUR /profile/edit ---
+        try:
+            prof_debug = aiesec_page.evaluate("""() => {
+                const btns = Array.from(document.querySelectorAll('main button, main [role="button"], main svg')).slice(0, 20).map(el => ({
+                    tag: el.tagName,
+                    cls: typeof el.className === 'string' ? el.className : '',
+                    txt: (el.innerText || '').trim().slice(0, 40),
+                    parentTxt: (el.parentElement && el.parentElement.innerText || '').trim().slice(0, 60)
+                }));
+                const inputs = Array.from(document.querySelectorAll('main input')).map(i => ({
+                    type: i.type, name: i.name, placeholder: i.placeholder, val: i.value
+                }));
+                return { btns, inputs };
+            }""")
+            print("   [DEBUG PROFILE]:", prof_debug, flush=True)
+        except Exception as dbg_e:
+            print("   [DEBUG PROFILE ERR]:", dbg_e, flush=True)
 
         profile_pencil = aiesec_page.locator("text='Gender'").locator("..").locator("..").locator("svg, button").first
         if profile_pencil.count() > 0 and profile_pencil.is_visible():
