@@ -74,184 +74,104 @@ def dismiss_popups(page):
         pass
 
 
-def select_custom_dropdown(container, option_text: str, exact_prefer: bool = False) -> bool:
-    """Memilih opsi pada custom dropdown atau native select. Mengembalikan True jika opsi cocok ditemukan."""
-    option_text = option_text.strip()
-    if not option_text:
+def select_from_select_or_custom(page, target_text: str, field_hint: str = "") -> bool:
+    """Mencari dropdown/select berdasarkan teks opsi atau hint dan memilih opsi yang cocok."""
+    target_text = target_text.strip()
+    if not target_text:
         return False
 
-    page = container.page
-    container.scroll_into_view_if_needed()
-    time.sleep(0.2)
+    # 1. Coba <select> native / Select2 terlebih dahulu
+    matched_native = page.evaluate(
+        """({ targetText, fieldHint }) => {
+            const selects = Array.from(document.querySelectorAll('select'));
+            const lowerTarget = targetText.toLowerCase();
+            const lowerHint = fieldHint.toLowerCase();
 
-    native_select = container.locator("select").first
-    if native_select.count() > 0:
-        try:
-            matched_val = native_select.evaluate(
-                """(sel, target) => {
-                    const lower = target.toLowerCase().trim();
-                    let opt = Array.from(sel.options).find(o => (o.text || '').trim().toLowerCase() === lower);
-                    if (!opt) {
-                        opt = Array.from(sel.options).find(o => (o.text || '').toLowerCase().includes(lower));
-                    }
-                    if (!opt) return null;
+            const ordered = selects.sort((a, b) => {
+                const aInfo = ((a.id || '') + ' ' + (a.name || '') + ' ' + (a.parentElement?.innerText || '')).toLowerCase();
+                const bInfo = ((b.id || '') + ' ' + (b.name || '') + ' ' + (b.parentElement?.innerText || '')).toLowerCase();
+                const aScore = lowerHint && aInfo.includes(lowerHint) ? 1 : 0;
+                const bScore = lowerHint && bInfo.includes(lowerHint) ? 1 : 0;
+                return bScore - aScore;
+            });
+
+            for (const sel of ordered) {
+                let opt = Array.from(sel.options).find(o => (o.text || '').trim().toLowerCase() === lowerTarget);
+                if (!opt) {
+                    opt = Array.from(sel.options).find(o => (o.text || '').toLowerCase().includes(lowerTarget));
+                }
+                if (opt) {
                     sel.value = opt.value;
                     sel.dispatchEvent(new Event('input', { bubbles: true }));
                     sel.dispatchEvent(new Event('change', { bubbles: true }));
                     if (window.jQuery) {
                         window.jQuery(sel).val(opt.value).trigger('change');
                     }
-                    return opt.value;
-                }""",
-                option_text
-            )
-            if matched_val:
-                time.sleep(0.5)
-                return True
-        except Exception:
-            pass
-
-    clickable = container.locator(".ant-select-selector").first
-    if clickable.count() == 0:
-        clickable = container
-
-    try:
-        clickable.click(timeout=6000)
-    except Exception:
-        clickable.click(force=True)
-    time.sleep(0.7)
-
-    search_input = page.locator(
-        ".ant-select-dropdown:visible input, "
-        "[role='listbox']:visible input, "
-        "input[type='search']:visible"
-    ).first
-    if search_input.count() > 0:
-        try:
-            search_input.fill("")
-            search_input.type(option_text, delay=50)
-        except Exception:
-            page.keyboard.type(option_text, delay=50)
-    else:
-        try:
-            page.keyboard.type(option_text, delay=50)
-        except Exception:
-            pass
-
-    time.sleep(1.0)
-
-    candidates = page.locator(
-        ".ant-select-dropdown:visible .ant-select-item-option, "
-        "[role='option']:visible, "
-        ".select2-results__option:visible, "
-        "li:visible"
+                    return { id: sel.id, name: sel.name, text: (opt.text || '').trim() };
+                }
+            }
+            return null;
+        }""",
+        {"targetText": target_text, "fieldHint": field_hint},
     )
-
-    chosen = None
-    count = candidates.count()
-    lower_target = option_text.lower()
-
-    for i in range(count):
-        item = candidates.nth(i)
-        try:
-            txt = (item.inner_text() or "").strip()
-        except Exception:
-            continue
-        if not txt:
-            continue
-        if exact_prefer and txt.lower() == lower_target:
-            chosen = item
-            break
-        if lower_target in txt.lower():
-            chosen = item
-            if not exact_prefer:
-                break
-
-    if chosen is not None:
-        try:
-            chosen.scroll_into_view_if_needed()
-            chosen.click(timeout=5000)
-        except Exception:
-            chosen.click(force=True)
+    if matched_native:
         time.sleep(0.6)
         return True
 
-    page.keyboard.press("Escape")
-    time.sleep(0.4)
-    return False
+    # 2. Coba custom dropdown (Ant Design / combobox)
+    containers = page.locator("div.ant-select, [role='combobox']")
+    if field_hint:
+        hinted = page.locator("xpath=//*[contains(translate(text(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), '" + field_hint.lower() + "')]/ancestor::*[self::div or self::section][1]//div[contains(@class,'ant-select') or @role='combobox']")
+        if hinted.count() > 0:
+            containers = hinted
 
+    for i in range(containers.count()):
+        box = containers.nth(i)
+        if not box.is_visible():
+            continue
+        try:
+            clickable = box.locator(".ant-select-selector").first
+            if clickable.count() == 0:
+                clickable = box
+            clickable.scroll_into_view_if_needed()
+            clickable.click(force=True)
+            time.sleep(0.6)
 
-def set_select2_by_text(page, select_id: str, target_text: str) -> bool:
-    """Memilih opsi pada <select> Select2 berdasarkan teks opsi dan memicu event change."""
-    target_text = target_text.strip()
-    if not target_text:
-        return False
-
-    matched_val = page.evaluate("""({ selectId, targetText }) => {
-        const sel = document.getElementById(selectId);
-        if (!sel) return null;
-        const lower = targetText.toLowerCase();
-        let opt = Array.from(sel.options).find(o => (o.text || '').trim().toLowerCase() === lower);
-        if (!opt) {
-            opt = Array.from(sel.options).find(o => (o.text || '').toLowerCase().includes(lower));
-        }
-        if (!opt) return null;
-        sel.value = opt.value;
-        sel.dispatchEvent(new Event('input', { bubbles: true }));
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-        if (window.jQuery) {
-            window.jQuery(sel).val(opt.value).trigger('change');
-        }
-        return opt.value;
-    }""", {"selectId": select_id, "targetText": target_text})
-
-    if matched_val:
-        time.sleep(1.0)
-        return True
-
-    select2_box = page.locator(f"#select2-{select_id}-container").first
-    if select2_box.count() > 0:
-        select2_box.scroll_into_view_if_needed()
-        select2_box.click(force=True)
-        time.sleep(0.6)
-        search_box = page.locator(".select2-search__field:visible").first
-        if search_box.count() > 0:
-            search_box.fill(target_text)
-            time.sleep(0.8)
-            opt_row = page.locator(".select2-results__option:visible").filter(
-                has_text=re.compile(re.escape(target_text), re.I)
+            search_input = page.locator(
+                ".ant-select-dropdown:visible input, "
+                "[role='listbox']:visible input, "
+                "input[type='search']:visible"
             ).first
-            if opt_row.count() > 0:
-                opt_row.click(force=True)
-                time.sleep(0.8)
-                return True
+            if search_input.count() > 0:
+                search_input.fill("")
+                search_input.type(target_text, delay=40)
+            else:
+                page.keyboard.type(target_text, delay=40)
+            time.sleep(0.8)
+
+            options = page.locator(
+                ".ant-select-dropdown:visible .ant-select-item-option, "
+                "[role='option']:visible, "
+                ".select2-results__option:visible"
+            )
+            for j in range(options.count()):
+                opt = options.nth(j)
+                txt = (opt.inner_text() or "").strip()
+                if target_text.lower() in txt.lower():
+                    opt.click(force=True)
+                    time.sleep(0.5)
+                    return True
+
             page.keyboard.press("Escape")
-            time.sleep(0.4)
+            time.sleep(0.3)
+        except Exception:
+            try:
+                page.keyboard.press("Escape")
+            except Exception:
+                pass
+            continue
+
     return False
-
-
-def select_referral_field(page, referral_text: str):
-    """Memilih Referral secara spesifik pada halaman sign-up tanpa memilih opsi acak."""
-    referral_text = referral_text.strip()
-    if not referral_text:
-        return
-
-    ref_select = page.locator("select[name*='referral' i], select[id*='referral' i]").first
-    if ref_select.count() > 0:
-        parent_box = ref_select.locator("..")
-        if select_custom_dropdown(parent_box, referral_text):
-            print(f"   -> Referral dipilih: {referral_text}", flush=True)
-            return
-
-    ref_label = page.get_by_text(re.compile(r"Referral|Where did you first hear", re.I)).first
-    if ref_label.count() > 0:
-        ref_block = ref_label.locator("xpath=ancestor::*[self::div or self::section or self::form][1]")
-        ref_control = ref_block.locator("div.ant-select, [class*='select'], button[role='combobox'], select").locator("visible=true").first
-        if ref_control.count() > 0 and select_custom_dropdown(ref_control, referral_text):
-            print(f"   -> Referral dipilih: {referral_text}", flush=True)
-            return
-
-    print(f"   -> Referral '{referral_text}' tidak cocok/ditemukan di form sign-up", flush=True)
 
 
 def get_smailpro_email(page) -> str:
@@ -331,7 +251,7 @@ def fetch_otp_from_smailpro(page, timeout_sec: int = 90) -> str:
     raise TimeoutError("OTP dari AIESEC tidak masuk dalam 90 detik.")
 
 
-def process_row(context, smail_page, row_data: dict) -> str:
+def process_row(context, smail_page, row_data: dict, debug_once: bool = False) -> str:
     aiesec_page = context.new_page()
     try:
         temp_email = get_smailpro_email(smail_page)
@@ -401,6 +321,16 @@ def process_row(context, smail_page, row_data: dict) -> str:
         aiesec_page.locator("text=/Create your AIESEC account/i").wait_for(state="visible", timeout=20000)
         time.sleep(1)
 
+        if debug_once:
+            signup_fields = aiesec_page.evaluate("""() => {
+                return Array.from(document.querySelectorAll('select')).map(s => ({
+                    id: s.id,
+                    name: s.name,
+                    opts: Array.from(s.options).slice(0, 6).map(o => o.text.trim())
+                }));
+            }""")
+            print("   [DEBUG SIGNUP SELECTS]:", signup_fields, flush=True)
+
         aiesec_page.locator("input[placeholder*='First Name' i], input[name*='first' i]").first.fill(row_data["first_name"])
         aiesec_page.locator("input[placeholder*='Last Name' i], input[name*='last' i]").first.fill(row_data["last_name"])
         aiesec_page.locator("input[type='password'], input[placeholder*='Password' i], input[name*='password' i]").first.fill(row_data["password"])
@@ -414,15 +344,22 @@ def process_row(context, smail_page, row_data: dict) -> str:
         phone_input.wait_for(state="visible", timeout=15000)
         phone_input.fill(row_data["phone"])
 
-        set_select2_by_text(aiesec_page, "country", "Indonesia")
+        if select_from_select_or_custom(aiesec_page, "Indonesia", "country"):
+            print("   -> Country dipilih: Indonesia", flush=True)
         time.sleep(1.0)
 
         if row_data["local_office"]:
-            set_select2_by_text(aiesec_page, "lc_dropdown", row_data["local_office"])
+            if select_from_select_or_custom(aiesec_page, row_data["local_office"], "lc"):
+                print(f"   -> Local Office dipilih: {row_data['local_office']}", flush=True)
+            else:
+                print(f"   -> Local Office '{row_data['local_office']}' tidak ketemu", flush=True)
             time.sleep(0.6)
 
         if row_data["referral"]:
-            select_referral_field(aiesec_page, row_data["referral"])
+            if select_from_select_or_custom(aiesec_page, row_data["referral"], "referral"):
+                print(f"   -> Referral dipilih: {row_data['referral']}", flush=True)
+            else:
+                print(f"   -> Referral '{row_data['referral']}' tidak ketemu", flush=True)
 
         aiesec_page.keyboard.press("Escape")
         time.sleep(0.3)
@@ -477,127 +414,20 @@ def process_row(context, smail_page, row_data: dict) -> str:
         dismiss_popups(aiesec_page)
         print(f"   -> Buka /profile/edit (URL: {aiesec_page.url})", flush=True)
 
-        if "aiesec.org/profile/edit" in aiesec_page.url:
-            pencil_btns = aiesec_page.locator("main button.ant-btn-link.p-0").locator("visible=true")
-            if pencil_btns.count() > 0:
-                try:
-                    pencil_btns.nth(0).scroll_into_view_if_needed()
-                    pencil_btns.nth(0).click(timeout=5000)
-                    time.sleep(1.5)
-                    print("   -> Klik pensil Profile Details", flush=True)
-                except Exception as e:
-                    print(f"   -> Gagal klik pensil profil: {e}", flush=True)
-
-            if row_data["gender"]:
-                gender_lbl = aiesec_page.get_by_text(re.compile(r"^\s*Gender\s*$", re.I)).first
-                if gender_lbl.count() > 0:
-                    g_block = gender_lbl.locator("xpath=ancestor::*[self::div or self::section][.//*[contains(@class,'ant-select') or self::select]][1]")
-                    g_ctrl = g_block.locator("div.ant-select, select").locator("visible=true").first
-                    if g_ctrl.count() > 0 and select_custom_dropdown(g_ctrl, row_data["gender"], exact_prefer=True):
-                        print(f"   -> Gender dipilih: {row_data['gender']}", flush=True)
-                    else:
-                        print(f"   -> Gender '{row_data['gender']}' belum terpilih", flush=True)
-
-            if row_data["dob"]:
-                dob_formatted = normalize_dob(row_data["dob"])
-                dob_input = aiesec_page.locator(
-                    ".ant-picker-input input, input[placeholder*='Birth' i], input[placeholder*='date' i], input[type='date']"
-                ).locator("visible=true").first
-                if dob_input.count() > 0:
-                    dob_input.click(force=True)
-                    time.sleep(0.3)
-                    dob_input.fill(dob_formatted)
-                    time.sleep(0.4)
-                    aiesec_page.keyboard.press("Enter")
-                    time.sleep(0.4)
-                    print(f"   -> DOB diisi: {dob_formatted}", flush=True)
-                else:
-                    print(f"   -> DOB input tidak ditemukan (nilai: {dob_formatted})", flush=True)
-
-            nat_lbl = aiesec_page.get_by_text(re.compile(r"Nationality", re.I)).first
-            if nat_lbl.count() > 0:
-                n_block = nat_lbl.locator("xpath=ancestor::*[self::div or self::section][.//*[contains(@class,'ant-select') or self::select]][1]")
-                n_ctrl = n_block.locator("div.ant-select, select").locator("visible=true").first
-                if n_ctrl.count() > 0 and select_custom_dropdown(n_ctrl, "Indonesia"):
-                    print("   -> Nationality dipilih: Indonesia", flush=True)
-                else:
-                    print("   -> Nationality 'Indonesia' belum terpilih", flush=True)
-
-            save_profile_btn = aiesec_page.locator("button:has-text('Save')").locator("visible=true").first
-            if save_profile_btn.count() > 0:
-                save_profile_btn.scroll_into_view_if_needed()
-                save_profile_btn.click(force=True)
-                time.sleep(2.5)
-                print("   -> Klik Save profil", flush=True)
-
-            skills_list = [s.strip() for s in row_data["skills"].split(",") if s.strip()]
-            levels_list = [l.strip() for l in row_data["levels"].split(",") if l.strip()]
-
-            if skills_list:
-                skills_heading = aiesec_page.locator("main h1, main h2, main h3, main h4, main div, main span").filter(
-                    has_text=re.compile(r"^\s*Skills\s*$", re.I)
-                ).first
-                skills_opened = False
-                if skills_heading.count() > 0:
-                    skills_header = skills_heading.locator("xpath=ancestor::*[.//*[self::button or self::svg]][1]").first
-                    skills_pencil = skills_header.locator("button.ant-btn-link.p-0, button:has(svg)").locator("visible=true").first
-                    if skills_pencil.count() > 0:
-                        try:
-                            skills_pencil.scroll_into_view_if_needed()
-                            skills_pencil.click(force=True)
-                            time.sleep(1.5)
-                            skills_opened = True
-                            print("   -> Klik pensil Skills", flush=True)
-                        except Exception as e:
-                            print(f"   -> Gagal klik pensil Skills: {e}", flush=True)
-
-                if not skills_opened and pencil_btns.count() > 1:
-                    try:
-                        pencil_btns.nth(1).scroll_into_view_if_needed()
-                        pencil_btns.nth(1).click(force=True)
-                        time.sleep(1.5)
-                        skills_opened = True
-                        print("   -> Klik pensil alternatif Skills", flush=True)
-                    except Exception:
-                        pass
-
-                saved_any_skill = False
-                for idx, skill_name in enumerate(skills_list):
-                    level_name = levels_list[idx] if idx < len(levels_list) else (levels_list[-1] if levels_list else "Beginner")
-
-                    add_skill_btn = aiesec_page.locator("button:has-text('Add skill'), button:has-text('Add Skill'), a:has-text('Add skill')").locator("visible=true").first
-                    if add_skill_btn.count() > 0 and idx > 0:
-                        add_skill_btn.click(force=True)
-                        time.sleep(0.8)
-
-                    visible_selects = aiesec_page.locator("main div.ant-select").locator("visible=true")
-                    if visible_selects.count() >= 2:
-                        ok_skill = select_custom_dropdown(visible_selects.nth(-2), skill_name)
-                        ok_level = select_custom_dropdown(visible_selects.nth(-1), level_name)
-                        if ok_skill or ok_level:
-                            saved_any_skill = True
-                            print(f"   -> Skill diproses: {skill_name} ({level_name})", flush=True)
-                        else:
-                            print(f"   -> Opsi skill '{skill_name}' tidak ditemukan", flush=True)
-                    else:
-                        print(f"   -> Dropdown skill/level belum terbuka untuk '{skill_name}'", flush=True)
-
-                if saved_any_skill:
-                    save_skills_btn = aiesec_page.locator("button:has-text('Save')").locator("visible=true").last
-                    if save_skills_btn.count() > 0:
-                        save_skills_btn.scroll_into_view_if_needed()
-                        save_skills_btn.click(force=True)
-                        time.sleep(2.5)
-                        print(f"   -> Klik Save skills ({skills_list})", flush=True)
-
-        menu_btn = aiesec_page.locator("header button, nav button").locator("visible=true").last
-        if menu_btn.count() > 0:
-            menu_btn.click(timeout=5000)
-            time.sleep(1)
-            logout_btn = aiesec_page.get_by_text("Log out", exact=False).locator("visible=true").first
-            if logout_btn.count() > 0:
-                logout_btn.click(timeout=5000)
-                time.sleep(2)
+        if debug_once and "aiesec.org/profile/edit" in aiesec_page.url:
+            edit_dom = aiesec_page.evaluate("""() => {
+                const main = document.querySelector('main') || document.body;
+                const texts = Array.from(main.querySelectorAll('h1,h2,h3,h4,label,button,span'))
+                    .map(el => (el.innerText || '').trim())
+                    .filter(t => t && t.length < 50);
+                const buttons = Array.from(main.querySelectorAll('button')).map((b, idx) => ({
+                    idx,
+                    txt: (b.innerText || '').trim(),
+                    cls: b.className
+                }));
+                return { texts: texts.slice(0, 40), buttons };
+            }""")
+            print("   [DEBUG PROFILE EDIT DOM]:", edit_dom, flush=True)
 
         return temp_email
 
@@ -625,6 +455,8 @@ def main():
         smail_page = context.new_page()
         smail_page.goto("https://smailpro.com/", wait_until="domcontentloaded")
         time.sleep(3)
+
+        debug_done = False
 
         for idx in range(3, len(all_values)):
             row_num = idx + 1
@@ -665,7 +497,8 @@ def main():
             }
 
             try:
-                created_email = process_row(context, smail_page, row_data)
+                created_email = process_row(context, smail_page, row_data, debug_once=(not debug_done))
+                debug_done = True
 
                 sheet.update_acell(f"J{row_num}", "TRUE")
                 sheet.update_acell(f"O{row_num}", created_email)
@@ -675,11 +508,7 @@ def main():
 
             except Exception as e:
                 print(f"[Row {row_num}] GAGAL: {e}", flush=True)
-                try:
-                    context.clear_cookies()
-                    create_new_smailpro_email(smail_page)
-                except Exception as sm_err:
-                    print(f"   -> Gagal buat email SmailPro baru: {sm_err}", flush=True)
+                break
 
         browser.close()
 
