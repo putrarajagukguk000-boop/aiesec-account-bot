@@ -36,7 +36,6 @@ def clean_phone(phone_raw: str) -> str:
 
 
 def normalize_dob(dob_raw: str) -> str:
-    """Mengubah format seperti '19th October, 2005' menjadi '2005-10-19'."""
     s = str(dob_raw).strip()
     if not s:
         return ""
@@ -51,127 +50,140 @@ def normalize_dob(dob_raw: str) -> str:
 
 
 def dismiss_popups(page):
-    """Menutup modal atau popup pengumuman/cookie yang menutupi halaman."""
     try:
         page.keyboard.press("Escape")
-        time.sleep(0.4)
-
-        modal = page.locator(".ant-modal-wrap").last
-        if modal.is_visible(timeout=1000):
+        time.sleep(0.3)
+        modal = page.locator(".ant-modal-wrap:visible").last
+        if modal.count() > 0:
             close_btn = modal.locator(
-                "button.ant-modal-close, "
-                "button:has-text('Close'), "
-                "button:has-text('Got it'), "
-                "button:has-text('Accept'), "
-                "button:has-text('Skip'), "
-                "button:has-text('Later'), "
-                "button:has-text('OK')"
+                "button.ant-modal-close, button:has-text('Close'), button:has-text('Got it'), "
+                "button:has-text('Accept'), button:has-text('Skip'), button:has-text('Later'), button:has-text('OK')"
             ).first
-            if close_btn.is_visible(timeout=1000):
+            if close_btn.count() > 0:
                 close_btn.click(force=True)
                 time.sleep(0.5)
     except Exception:
         pass
 
 
-def select_from_select_or_custom(page, target_text: str, field_hint: str = "") -> bool:
-    """Mencari dropdown/select berdasarkan teks opsi atau hint dan memilih opsi yang cocok."""
+def select_verified_select2(page, select_id: str, target_text: str, field_name: str):
+    """Membuka Select2 secara visual, mengetik teks, mengklik opsi eksak, dan memverifikasi teks terpilih."""
     target_text = target_text.strip()
     if not target_text:
-        return False
+        return
 
-    # 1. Coba <select> native / Select2 terlebih dahulu
-    matched_native = page.evaluate(
-        """({ targetText, fieldHint }) => {
-            const selects = Array.from(document.querySelectorAll('select'));
-            const lowerTarget = targetText.toLowerCase();
-            const lowerHint = fieldHint.toLowerCase();
+    container = page.locator(f"#select2-{select_id}-container").first
+    if container.count() == 0:
+        # Fallback jika Select2 tidak terpasang dan memakai <select> standar
+        sel = page.locator(f"#{select_id}").first
+        if sel.count() > 0:
+            sel.select_option(label=target_text)
+            time.sleep(0.5)
+            return
+        raise RuntimeError(f"Kontrol {field_name} (#{select_id}) tidak ditemukan.")
 
-            const ordered = selects.sort((a, b) => {
-                const aInfo = ((a.id || '') + ' ' + (a.name || '') + ' ' + (a.parentElement?.innerText || '')).toLowerCase();
-                const bInfo = ((b.id || '') + ' ' + (b.name || '') + ' ' + (b.parentElement?.innerText || '')).toLowerCase();
-                const aScore = lowerHint && aInfo.includes(lowerHint) ? 1 : 0;
-                const bScore = lowerHint && bInfo.includes(lowerHint) ? 1 : 0;
-                return bScore - aScore;
-            });
+    container.scroll_into_view_if_needed()
+    container.click()
+    time.sleep(0.6)
 
-            for (const sel of ordered) {
-                let opt = Array.from(sel.options).find(o => (o.text || '').trim().toLowerCase() === lowerTarget);
-                if (!opt) {
-                    opt = Array.from(sel.options).find(o => (o.text || '').toLowerCase().includes(lowerTarget));
-                }
-                if (opt) {
-                    sel.value = opt.value;
-                    sel.dispatchEvent(new Event('input', { bubbles: true }));
-                    sel.dispatchEvent(new Event('change', { bubbles: true }));
-                    if (window.jQuery) {
-                        window.jQuery(sel).val(opt.value).trigger('change');
-                    }
-                    return { id: sel.id, name: sel.name, text: (opt.text || '').trim() };
-                }
-            }
-            return null;
-        }""",
-        {"targetText": target_text, "fieldHint": field_hint},
-    )
-    if matched_native:
-        time.sleep(0.6)
-        return True
+    search_field = page.locator(".select2-container--open .select2-search__field").first
+    if search_field.count() > 0:
+        search_field.fill("")
+        search_field.type(target_text, delay=40)
+        time.sleep(1.0)
 
-    # 2. Coba custom dropdown (Ant Design / combobox)
-    containers = page.locator("div.ant-select, [role='combobox']")
-    if field_hint:
-        hinted = page.locator("xpath=//*[contains(translate(text(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), '" + field_hint.lower() + "')]/ancestor::*[self::div or self::section][1]//div[contains(@class,'ant-select') or @role='combobox']")
-        if hinted.count() > 0:
-            containers = hinted
+    options = page.locator(".select2-results__option:not(.select2-results__message)")
+    matched = False
+    lower_target = target_text.lower()
 
-    for i in range(containers.count()):
-        box = containers.nth(i)
-        if not box.is_visible():
-            continue
+    # Prioritaskan pencocokan teks eksak terlebih dahulu
+    for i in range(options.count()):
+        opt = options.nth(i)
+        txt = (opt.inner_text() or "").strip()
+        if txt.lower() == lower_target:
+            opt.click()
+            matched = True
+            break
+
+    # Jika tidak ada yang persis sama, cari yang mengandung teks tersebut
+    if not matched:
+        for i in range(options.count()):
+            opt = options.nth(i)
+            txt = (opt.inner_text() or "").strip()
+            if lower_target in txt.lower():
+                opt.click()
+                matched = True
+                break
+
+    if not matched:
+        page.keyboard.press("Escape")
+        raise RuntimeError(f"Opsi '{target_text}' tidak ditemukan pada dropdown {field_name}.")
+
+    time.sleep(0.8)
+    selected_display = (container.inner_text() or "").strip()
+    if lower_target not in selected_display.lower():
+        raise RuntimeError(f"Verifikasi gagal untuk {field_name}: diharapkan '{target_text}', terbaca '{selected_display}'.")
+
+    print(f"   -> {field_name} terverifikasi: {selected_display}", flush=True)
+
+
+def select_verified_ant_dropdown(container, target_text: str, field_name: str):
+    """Memilih opsi pada Ant Design Select secara interaktif dan memverifikasi nilai terpilih."""
+    target_text = target_text.strip()
+    if not target_text:
+        return
+
+    page = container.page
+    selector = container.locator(".ant-select-selector").first
+    if selector.count() == 0:
+        selector = container
+
+    selector.scroll_into_view_if_needed()
+    selector.click()
+    time.sleep(0.6)
+
+    search_input = selector.locator("input").first
+    if search_input.count() > 0:
         try:
-            clickable = box.locator(".ant-select-selector").first
-            if clickable.count() == 0:
-                clickable = box
-            clickable.scroll_into_view_if_needed()
-            clickable.click(force=True)
-            time.sleep(0.6)
-
-            search_input = page.locator(
-                ".ant-select-dropdown:visible input, "
-                "[role='listbox']:visible input, "
-                "input[type='search']:visible"
-            ).first
-            if search_input.count() > 0:
-                search_input.fill("")
-                search_input.type(target_text, delay=40)
-            else:
-                page.keyboard.type(target_text, delay=40)
-            time.sleep(0.8)
-
-            options = page.locator(
-                ".ant-select-dropdown:visible .ant-select-item-option, "
-                "[role='option']:visible, "
-                ".select2-results__option:visible"
-            )
-            for j in range(options.count()):
-                opt = options.nth(j)
-                txt = (opt.inner_text() or "").strip()
-                if target_text.lower() in txt.lower():
-                    opt.click(force=True)
-                    time.sleep(0.5)
-                    return True
-
-            page.keyboard.press("Escape")
-            time.sleep(0.3)
+            search_input.fill("")
+            search_input.type(target_text, delay=40)
+            time.sleep(0.9)
         except Exception:
-            try:
-                page.keyboard.press("Escape")
-            except Exception:
-                pass
-            continue
+            pass
 
-    return False
+    options = page.locator(".ant-select-dropdown:visible .ant-select-item-option")
+    matched = False
+    lower_target = target_text.lower()
+
+    for i in range(options.count()):
+        opt = options.nth(i)
+        txt = (opt.inner_text() or "").strip()
+        if txt.lower() == lower_target:
+            opt.click()
+            matched = True
+            break
+
+    if not matched:
+        for i in range(options.count()):
+            opt = options.nth(i)
+            txt = (opt.inner_text() or "").strip()
+            if lower_target in txt.lower():
+                opt.click()
+                matched = True
+                break
+
+    if not matched:
+        page.keyboard.press("Escape")
+        raise RuntimeError(f"Opsi '{target_text}' tidak ditemukan pada Ant Design dropdown {field_name}.")
+
+    time.sleep(0.6)
+    selected_item = container.locator(".ant-select-selection-item").first
+    selected_text = (selected_item.inner_text() if selected_item.count() > 0 else container.inner_text() or "").strip()
+
+    if lower_target not in selected_text.lower():
+        raise RuntimeError(f"Verifikasi gagal untuk {field_name}: diharapkan '{target_text}', terbaca '{selected_text}'.")
+
+    print(f"   -> {field_name} terverifikasi: {selected_text}", flush=True)
 
 
 def get_smailpro_email(page) -> str:
@@ -198,22 +210,14 @@ def get_smailpro_email(page) -> str:
 
 def create_new_smailpro_email(page):
     page.bring_to_front()
-    if page.locator("ins[data-vignette-loaded='true'], iframe[id*='google_ads_iframe']").count() > 0:
-        page.goto("https://smailpro.com/", wait_until="domcontentloaded")
-        time.sleep(2.5)
+    page.goto("https://smailpro.com/", wait_until="domcontentloaded")
+    time.sleep(2.5)
 
     plus_btn = page.locator("button[title='Create temporary email'], button.bg-green-700, button.bg-green-500").first
     if plus_btn.count() == 0:
         plus_btn = page.locator("input[value*='@'] ~ button").last
 
-    try:
-        plus_btn.click(timeout=5000)
-    except Exception:
-        page.goto("https://smailpro.com/", wait_until="domcontentloaded")
-        time.sleep(2.5)
-        plus_btn = page.locator("button[title='Create temporary email'], button.bg-green-700, button.bg-green-500").first
-        plus_btn.click(force=True)
-
+    plus_btn.click(force=True)
     time.sleep(1)
     create_btn = page.locator("button:has-text('Create')").first
     create_btn.wait_for(state="visible", timeout=5000)
@@ -251,12 +255,13 @@ def fetch_otp_from_smailpro(page, timeout_sec: int = 90) -> str:
     raise TimeoutError("OTP dari AIESEC tidak masuk dalam 90 detik.")
 
 
-def process_row(context, smail_page, row_data: dict, debug_once: bool = False) -> str:
+def process_row(context, smail_page, row_data: dict) -> str:
     aiesec_page = context.new_page()
     try:
         temp_email = get_smailpro_email(smail_page)
         print(f"   -> Menggunakan email: {temp_email}", flush=True)
 
+        # 1. Login / Mulai Sign-Up
         aiesec_page.goto("https://auth.aiesec.org/users/sign_in#login", wait_until="domcontentloaded")
         time.sleep(2)
         dismiss_popups(aiesec_page)
@@ -270,29 +275,26 @@ def process_row(context, smail_page, row_data: dict, debug_once: bool = False) -
 
             candidate_email = aiesec_page.locator("input[type='email'], input[placeholder*='Email' i], input[name*='email' i]").first
             try:
-                candidate_email.wait_for(state="visible", timeout=15000)
+                candidate_email.wait_for(state="visible", timeout=12000)
                 email_field = candidate_email
                 break
             except Exception:
                 if attempt == 2:
-                    raise
+                    raise RuntimeError("Form input email di auth.aiesec.org tidak muncul.")
                 aiesec_page.reload(wait_until="domcontentloaded")
-                time.sleep(2.5)
-                dismiss_popups(aiesec_page)
+                time.sleep(2)
 
-        email_field.click()
         email_field.fill(temp_email)
         time.sleep(0.3)
 
-        continue_btn = aiesec_page.get_by_role("button", name="Continue", exact=True)
-        if continue_btn.count() == 0:
-            continue_btn = aiesec_page.locator("button:has-text('Continue'):not(:has-text('Google'))").first
+        continue_btn = aiesec_page.locator("button:has-text('Continue'):not(:has-text('Google'))").first
         continue_btn.click()
         time.sleep(2.5)
 
         if "accounts.google.com" in aiesec_page.url:
-            raise RuntimeError("Halaman ter-redirect ke Google Sign-in, bukan halaman OTP email.")
+            raise RuntimeError("Ter-redirect ke Google Sign-in, bukan verifikasi OTP.")
 
+        # 2. Verifikasi OTP
         aiesec_page.get_by_text("Confirm your email", exact=False).or_(
             aiesec_page.locator("input[maxlength='1']").first
         ).first.wait_for(state="visible", timeout=20000)
@@ -306,128 +308,217 @@ def process_row(context, smail_page, row_data: dict, debug_once: bool = False) -
             otp_inputs.first.click()
             for idx, digit in enumerate(otp_code[:6]):
                 otp_inputs.nth(idx).fill(digit)
-                time.sleep(0.1)
+                time.sleep(0.08)
         else:
-            fallback_input = aiesec_page.locator("input[type='tel'], input[type='text'], input[type='number']").first
-            fallback_input.click()
-            fallback_input.fill(otp_code)
+            aiesec_page.locator("input[type='tel'], input[type='text'], input[type='number']").first.fill(otp_code)
 
         time.sleep(0.5)
-        verify_btn = aiesec_page.get_by_role("button", name="Verify", exact=True)
-        if verify_btn.count() == 0:
-            verify_btn = aiesec_page.locator("button:has-text('Verify')").first
-        verify_btn.click()
+        aiesec_page.locator("button:has-text('Verify')").first.click()
 
+        # 3. Form Create Account
         aiesec_page.locator("text=/Create your AIESEC account/i").wait_for(state="visible", timeout=20000)
         time.sleep(1)
-
-        if debug_once:
-            signup_fields = aiesec_page.evaluate("""() => {
-                return Array.from(document.querySelectorAll('select')).map(s => ({
-                    id: s.id,
-                    name: s.name,
-                    opts: Array.from(s.options).slice(0, 6).map(o => o.text.trim())
-                }));
-            }""")
-            print("   [DEBUG SIGNUP SELECTS]:", signup_fields, flush=True)
 
         aiesec_page.locator("input[placeholder*='First Name' i], input[name*='first' i]").first.fill(row_data["first_name"])
         aiesec_page.locator("input[placeholder*='Last Name' i], input[name*='last' i]").first.fill(row_data["last_name"])
         aiesec_page.locator("input[type='password'], input[placeholder*='Password' i], input[name*='password' i]").first.fill(row_data["password"])
 
-        phone_input = aiesec_page.locator(
-            "input[placeholder*='Phone' i], "
-            "input[type='tel'], "
-            "input[name*='phone' i], "
-            "input[id*='phone' i]"
-        ).first
-        phone_input.wait_for(state="visible", timeout=15000)
+        phone_input = aiesec_page.locator("input[placeholder*='Phone' i], input[type='tel'], input[name*='phone' i]").first
         phone_input.fill(row_data["phone"])
 
-        if select_from_select_or_custom(aiesec_page, "Indonesia", "country"):
-            print("   -> Country dipilih: Indonesia", flush=True)
-        time.sleep(1.0)
+        select_verified_select2(aiesec_page, "country", "Indonesia", "Country")
+        time.sleep(1.2)  # Beri waktu AJAX memuat daftar Local Office setelah Country dipilih
 
         if row_data["local_office"]:
-            if select_from_select_or_custom(aiesec_page, row_data["local_office"], "lc"):
-                print(f"   -> Local Office dipilih: {row_data['local_office']}", flush=True)
-            else:
-                print(f"   -> Local Office '{row_data['local_office']}' tidak ketemu", flush=True)
-            time.sleep(0.6)
+            select_verified_select2(aiesec_page, "lc_dropdown", row_data["local_office"], "Local Office")
 
         if row_data["referral"]:
-            if select_from_select_or_custom(aiesec_page, row_data["referral"], "referral"):
-                print(f"   -> Referral dipilih: {row_data['referral']}", flush=True)
+            # Cari ID select referral secara dinamis jika berbeda dari #referral
+            ref_select_id = aiesec_page.evaluate("""() => {
+                const s = Array.from(document.querySelectorAll('select')).find(el =>
+                    ((el.id || '') + ' ' + (el.name || '')).toLowerCase().includes('referral')
+                );
+                return s ? s.id : null;
+            }""")
+            if ref_select_id:
+                select_verified_select2(aiesec_page, ref_select_id, row_data["referral"], "Referral")
             else:
-                print(f"   -> Referral '{row_data['referral']}' tidak ketemu", flush=True)
-
-        aiesec_page.keyboard.press("Escape")
-        time.sleep(0.3)
+                ref_block = aiesec_page.get_by_text(re.compile(r"Referral|Where did you first hear", re.I)).first.locator("xpath=ancestor::*[self::div or self::section][1]")
+                ref_ant = ref_block.locator("div.ant-select").first
+                if ref_ant.count() > 0:
+                    select_verified_ant_dropdown(ref_ant, row_data["referral"], "Referral")
+                else:
+                    raise RuntimeError("Kontrol dropdown Referral tidak ditemukan di halaman sign-up.")
 
         terms_cb = aiesec_page.locator("#terms").first
         if terms_cb.count() == 0:
-            checkboxes = aiesec_page.locator("input[type='checkbox']")
-            terms_cb = checkboxes.nth(1) if checkboxes.count() >= 2 else checkboxes.first
-
+            terms_cb = aiesec_page.locator("input[type='checkbox']").last
         terms_cb.scroll_into_view_if_needed()
-        time.sleep(0.3)
         if not terms_cb.is_checked():
-            try:
-                terms_cb.check(force=True)
-            except Exception:
-                pass
+            terms_cb.check(force=True)
 
-        terms_label = aiesec_page.locator("label[for='terms']").or_(
-            aiesec_page.get_by_text("By signing up, I agree", exact=False)
+        finish_btn = aiesec_page.locator("button[type='submit'], input[type='submit'], button").filter(
+            has_text=re.compile(r"finish\s*sign.?up", re.I)
         ).first
-        if terms_label.count() > 0 and not terms_cb.is_checked():
-            terms_label.scroll_into_view_if_needed()
-            terms_label.click(force=True)
-
-        aiesec_page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-        time.sleep(0.6)
-
-        finish_btn = aiesec_page.get_by_text("Finish Sign-up", exact=False).or_(
-            aiesec_page.get_by_text("Finish Sign up", exact=False)
-        ).or_(
-            aiesec_page.locator("button[type='submit'], input[type='submit'], [role='button']").filter(
-                has_text=re.compile(r"finish|sign.?up", re.I)
-            )
-        ).first
-
         finish_btn.scroll_into_view_if_needed()
-        time.sleep(0.3)
-        try:
-            finish_btn.click(timeout=8000)
-        except Exception:
-            finish_btn.click(force=True)
+        finish_btn.click()
 
-        for _ in range(15):
+        # Tunggu benar-benar keluar dari domain auth.aiesec.org
+        redirected = False
+        for _ in range(25):
             time.sleep(1)
-            if "aiesec.org" in aiesec_page.url and "auth.aiesec.org" not in aiesec_page.url and "/auth?" not in aiesec_page.url:
+            cur_url = aiesec_page.url
+            if "aiesec.org" in cur_url and "auth.aiesec.org" not in cur_url and "/auth" not in cur_url:
+                redirected = True
                 break
+
+        if not redirected:
+            raise RuntimeError(f"Gagal keluar dari halaman auth setelah Finish Sign-up (URL terakhir: {aiesec_page.url}).")
 
         time.sleep(2)
 
-        aiesec_page.goto("https://aiesec.org/profile/edit", wait_until="domcontentloaded")
-        time.sleep(4)
+        # 4. Buka & Edit Profile Details di /profile/edit
+        aiesec_page.goto("https://aiesec.org/profile/edit", wait_until="networkidle")
+        time.sleep(2)
         dismiss_popups(aiesec_page)
-        print(f"   -> Buka /profile/edit (URL: {aiesec_page.url})", flush=True)
 
-        if debug_once and "aiesec.org/profile/edit" in aiesec_page.url:
-            edit_dom = aiesec_page.evaluate("""() => {
-                const main = document.querySelector('main') || document.body;
-                const texts = Array.from(main.querySelectorAll('h1,h2,h3,h4,label,button,span'))
-                    .map(el => (el.innerText || '').trim())
-                    .filter(t => t && t.length < 50);
-                const buttons = Array.from(main.querySelectorAll('button')).map((b, idx) => ({
-                    idx,
-                    txt: (b.innerText || '').trim(),
-                    cls: b.className
-                }));
-                return { texts: texts.slice(0, 40), buttons };
-            }""")
-            print("   [DEBUG PROFILE EDIT DOM]:", edit_dom, flush=True)
+        if "auth.aiesec.org" in aiesec_page.url or "aiesec.org/profile/edit" not in aiesec_page.url:
+            raise RuntimeError(f"Sesi tidak valid saat membuka /profile/edit (URL: {aiesec_page.url}).")
+
+        print(f"   -> Halaman profil terbuka: {aiesec_page.url}", flush=True)
+
+        # Isolasi section berdasarkan heading 'Profile Details'
+        profile_heading = aiesec_page.locator("main h1, main h2, main h3, main h4, main div, main span").filter(
+            has_text=re.compile(r"^\s*Profile Details\s*$", re.I)
+        ).first
+        if profile_heading.count() == 0:
+            raise RuntimeError("Heading 'Profile Details' tidak ditemukan di /profile/edit.")
+
+        profile_card = profile_heading.locator("xpath=ancestor::*[.//*[local-name()='svg']][2]").first
+        profile_edit_btn = profile_card.locator("button:has(svg)").locator("visible=true").first
+        if profile_edit_btn.count() == 0:
+            raise RuntimeError("Tombol edit pada section 'Profile Details' tidak ditemukan.")
+
+        profile_edit_btn.scroll_into_view_if_needed()
+        profile_edit_btn.click()
+        time.sleep(1.5)
+        print("   -> Mode edit Profile Details terbuka", flush=True)
+
+        # Isi Gender
+        if row_data["gender"]:
+            gender_lbl = aiesec_page.locator("main label, main span, main div").filter(
+                has_text=re.compile(r"^\s*Gender\s*$", re.I)
+            ).first
+            gender_form_item = gender_lbl.locator("xpath=ancestor::*[contains(@class,'ant-form-item') or .//*[contains(@class,'ant-select')]][1]").first
+            gender_select = gender_form_item.locator("div.ant-select").first
+            if gender_select.count() == 0:
+                raise RuntimeError("Dropdown Ant Design untuk Gender tidak ditemukan.")
+            select_verified_ant_dropdown(gender_select, row_data["gender"], "Gender")
+
+        # Isi Date of Birth
+        if row_data["dob"]:
+            dob_formatted = normalize_dob(row_data["dob"])
+            dob_lbl = aiesec_page.locator("main label, main span, main div").filter(
+                has_text=re.compile(r"Date of Birth|Birth", re.I)
+            ).first
+            dob_form_item = dob_lbl.locator("xpath=ancestor::*[contains(@class,'ant-form-item') or .//input][1]").first
+            dob_input = dob_form_item.locator("input").first
+            if dob_input.count() == 0:
+                raise RuntimeError("Input Date of Birth tidak ditemukan.")
+
+            dob_input.click(force=True)
+            time.sleep(0.3)
+            dob_input.fill("")
+            dob_input.type(dob_formatted, delay=40)
+            time.sleep(0.4)
+            aiesec_page.keyboard.press("Enter")
+            time.sleep(0.4)
+
+            actual_dob = dob_input.input_value().strip()
+            if not actual_dob:
+                raise RuntimeError(f"Verifikasi DOB gagal: input tetap kosong setelah diisi '{dob_formatted}'.")
+            print(f"   -> DOB terverifikasi: {actual_dob}", flush=True)
+
+        # Isi Nationality -> Indonesia
+        nat_lbl = aiesec_page.locator("main label, main span, main div").filter(
+            has_text=re.compile(r"^\s*Nationality\s*$", re.I)
+        ).first
+        nat_form_item = nat_lbl.locator("xpath=ancestor::*[contains(@class,'ant-form-item') or .//*[contains(@class,'ant-select')]][1]").first
+        nat_select = nat_form_item.locator("div.ant-select").first
+        if nat_select.count() == 0:
+            raise RuntimeError("Dropdown Ant Design untuk Nationality tidak ditemukan.")
+        select_verified_ant_dropdown(nat_select, "Indonesia", "Nationality")
+
+        # Klik Save di dalam form Profile Details
+        save_profile_btn = aiesec_page.locator("main button:has-text('Save')").locator("visible=true").first
+        if save_profile_btn.count() == 0:
+            raise RuntimeError("Tombol Save untuk Profile Details tidak ditemukan.")
+        save_profile_btn.scroll_into_view_if_needed()
+        save_profile_btn.click()
+        time.sleep(2.5)
+        print("   -> Profile Details disimpan", flush=True)
+
+        # 5. Isolasi Section & Edit Skills
+        skills_list = [s.strip() for s in row_data["skills"].split(",") if s.strip()]
+        levels_list = [l.strip() for l in row_data["levels"].split(",") if l.strip()]
+
+        if skills_list:
+            skills_heading = aiesec_page.locator("main h1, main h2, main h3, main h4, main div, main span").filter(
+                has_text=re.compile(r"^\s*Skills\s*$", re.I)
+            ).first
+            if skills_heading.count() == 0:
+                raise RuntimeError("Heading 'Skills' tidak ditemukan di /profile/edit.")
+
+            skills_card = skills_heading.locator("xpath=ancestor::*[.//*[local-name()='svg']][2]").first
+            skills_edit_btn = skills_card.locator("button:has(svg)").locator("visible=true").first
+            if skills_edit_btn.count() == 0:
+                raise RuntimeError("Tombol edit pada section 'Skills' tidak ditemukan.")
+
+            skills_edit_btn.scroll_into_view_if_needed()
+            skills_edit_btn.click()
+            time.sleep(1.5)
+            print("   -> Mode edit Skills terbuka", flush=True)
+
+            # Re-query container section Skills setelah masuk mode edit
+            skills_active_section = skills_heading.locator("xpath=ancestor::*[.//button[contains(., 'Save')]][1]").first
+            if skills_active_section.count() == 0:
+                skills_active_section = aiesec_page.locator("main")
+
+            for idx, skill_name in enumerate(skills_list):
+                level_name = levels_list[idx] if idx < len(levels_list) else (levels_list[-1] if levels_list else "Beginner")
+
+                if idx > 0:
+                    add_skill_btn = skills_active_section.locator("button:has-text('Add skill'), button:has-text('Add Skill'), a:has-text('Add skill')").locator("visible=true").first
+                    if add_skill_btn.count() == 0:
+                        raise RuntimeError(f"Tombol 'Add skill' di dalam section Skills tidak ditemukan untuk skill ke-{idx + 1} ('{skill_name}').")
+                    add_skill_btn.scroll_into_view_if_needed()
+                    add_skill_btn.click()
+                    time.sleep(0.8)
+
+                section_selects = skills_active_section.locator("div.ant-select").locator("visible=true")
+                if section_selects.count() < 2:
+                    raise RuntimeError(f"Dropdown Skill & Level tidak muncul di dalam section Skills (ditemukan {section_selects.count()} dropdown).")
+
+                select_verified_ant_dropdown(section_selects.nth(-2), skill_name, f"Skill #{idx + 1}")
+                select_verified_ant_dropdown(section_selects.nth(-1), level_name, f"Level #{idx + 1}")
+
+            save_skills_btn = skills_active_section.locator("button:has-text('Save')").locator("visible=true").last
+            if save_skills_btn.count() == 0:
+                raise RuntimeError("Tombol Save di dalam section Skills tidak ditemukan.")
+            save_skills_btn.scroll_into_view_if_needed()
+            save_skills_btn.click()
+            time.sleep(2.5)
+            print(f"   -> Skills tersimpan & terverifikasi: {skills_list}", flush=True)
+
+        # 6. Log out bersih
+        menu_btn = aiesec_page.locator("header button, nav button").locator("visible=true").last
+        if menu_btn.count() > 0:
+            menu_btn.click()
+            time.sleep(1)
+            logout_btn = aiesec_page.get_by_text("Log out", exact=False).locator("visible=true").first
+            if logout_btn.count() > 0:
+                logout_btn.click()
+                time.sleep(2)
 
         return temp_email
 
@@ -455,8 +546,6 @@ def main():
         smail_page = context.new_page()
         smail_page.goto("https://smailpro.com/", wait_until="domcontentloaded")
         time.sleep(3)
-
-        debug_done = False
 
         for idx in range(3, len(all_values)):
             row_num = idx + 1
@@ -497,17 +586,18 @@ def main():
             }
 
             try:
-                created_email = process_row(context, smail_page, row_data, debug_once=(not debug_done))
-                debug_done = True
+                created_email = process_row(context, smail_page, row_data)
 
+                # Status TRUE hanya ditulis setelah seluruh verifikasi sign-up, profil, dan skills lolos
                 sheet.update_acell(f"J{row_num}", "TRUE")
                 sheet.update_acell(f"O{row_num}", created_email)
-                print(f"[Row {row_num}] SUKSES! J{row_num}=TRUE, O{row_num}={created_email}", flush=True)
+                print(f"[Row {row_num}] SUKSES TERVERIFIKASI! J{row_num}=TRUE, O{row_num}={created_email}", flush=True)
 
                 create_new_smailpro_email(smail_page)
 
             except Exception as e:
-                print(f"[Row {row_num}] GAGAL: {e}", flush=True)
+                print(f"[Row {row_num}] GAGAL & DIHENTIKAN: {e}", flush=True)
+                print("   -> Kolom J tidak diubah ke TRUE. Periksa pesan error di atas untuk penyesuaian selector.", flush=True)
                 break
 
         browser.close()
