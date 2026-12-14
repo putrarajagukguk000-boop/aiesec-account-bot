@@ -9,7 +9,7 @@ from playwright.sync_api import sync_playwright
 
 SPREADSHEET_ID = "1CdmmoWtn8wB19gz9LiEgojxHSCwUruEo1IM-5u6E2NM"
 SHEET_NAME = "Central Data"
-TARGET_LOCAL_OFFICE = "Universitas Diponegoro"  # Dikunci langsung ke Universitas Diponegoro
+TARGET_LOCAL_OFFICE = "Universitas Diponegoro"
 
 
 def connect_sheet():
@@ -85,33 +85,6 @@ def select_custom_dropdown(container, option_text: str, exact_prefer: bool = Fal
     container.scroll_into_view_if_needed()
     time.sleep(0.2)
 
-    native_select = container.locator("select").first
-    if native_select.count() > 0:
-        try:
-            matched_val = native_select.evaluate(
-                """(sel, target) => {
-                    const lower = target.toLowerCase().trim();
-                    let opt = Array.from(sel.options).find(o => (o.text || '').trim().toLowerCase() === lower);
-                    if (!opt) {
-                        opt = Array.from(sel.options).find(o => (o.text || '').toLowerCase().includes(lower));
-                    }
-                    if (!opt) return null;
-                    sel.value = opt.value;
-                    sel.dispatchEvent(new Event('input', { bubbles: true }));
-                    sel.dispatchEvent(new Event('change', { bubbles: true }));
-                    if (window.jQuery) {
-                        window.jQuery(sel).val(opt.value).trigger('change');
-                    }
-                    return opt.value;
-                }""",
-                option_text
-            )
-            if matched_val:
-                time.sleep(0.5)
-                return True
-        except Exception:
-            pass
-
     clickable = container.locator(".ant-select-selector").first
     if clickable.count() == 0:
         clickable = container
@@ -182,67 +155,66 @@ def select_custom_dropdown(container, option_text: str, exact_prefer: bool = Fal
     return False
 
 
-def set_select2_by_text(page, select_id: str, target_text: str) -> str | None:
-    """Memilih opsi pada <select> Select2 berdasarkan teks opsi, memicu event change, dan mengembalikan teks terpilih."""
+def set_select2_by_text(page, select_id: str, target_text: str, must_contain: str | None = None) -> str:
+    """Memilih opsi Select2 lewat interaksi UI asli dan memverifikasi teks yang tampil."""
     target_text = target_text.strip()
     if not target_text:
-        return None
+        raise RuntimeError(f"Target teks kosong untuk #{select_id}.")
 
-    # Tunggu opsi Select2 terisi (khususnya lc_dropdown yang dimuat setelah country dipilih)
-    try:
-        page.wait_for_function(
-            """(id) => {
-                const el = document.getElementById(id);
-                return el && el.options && el.options.length > 1;
-            }""",
-            arg=select_id,
-            timeout=12000,
-        )
-    except Exception:
-        pass
-
-    matched_text = page.evaluate("""({ selectId, targetText }) => {
-        const sel = document.getElementById(selectId);
-        if (!sel) return null;
-        const lower = targetText.toLowerCase();
-        let opt = Array.from(sel.options).find(o => (o.text || '').trim().toLowerCase() === lower);
-        if (!opt) {
-            opt = Array.from(sel.options).find(o => (o.text || '').toLowerCase().includes(lower));
-        }
-        if (!opt) return null;
-        sel.value = opt.value;
-        sel.dispatchEvent(new Event('input', { bubbles: true }));
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-        if (window.jQuery) {
-            window.jQuery(sel).val(opt.value).trigger('change');
-        }
-        return (opt.text || '').trim();
-    }""", {"selectId": select_id, "targetText": target_text})
-
-    if matched_text:
-        time.sleep(1.0)
-        return matched_text
+    # Tunggu opsi pada <select> selesai terisi (misalnya daftar LC setelah memilih Country)
+    page.wait_for_function(
+        """(id) => {
+            const el = document.getElementById(id);
+            return el && el.options && el.options.length > 1;
+        }""",
+        arg=select_id,
+        timeout=15000,
+    )
 
     select2_box = page.locator(f"#select2-{select_id}-container").first
-    if select2_box.count() > 0:
-        select2_box.scroll_into_view_if_needed()
-        select2_box.click(force=True)
-        time.sleep(0.6)
-        search_box = page.locator(".select2-search__field:visible").first
-        if search_box.count() > 0:
-            search_box.fill(target_text)
-            time.sleep(0.8)
-            opt_row = page.locator(".select2-results__option:visible").filter(
-                has_text=re.compile(re.escape(target_text), re.I)
-            ).first
-            if opt_row.count() > 0:
-                chosen_label = (opt_row.inner_text() or "").strip()
-                opt_row.click(force=True)
-                time.sleep(0.8)
-                return chosen_label
-            page.keyboard.press("Escape")
-            time.sleep(0.4)
-    return None
+    if select2_box.count() == 0:
+        raise RuntimeError(f"Kontainer Select2 #select2-{select_id}-container tidak ditemukan.")
+
+    select2_box.scroll_into_view_if_needed()
+    select2_box.click()
+    time.sleep(0.7)
+
+    search_box = page.locator(".select2-container--open .select2-search__field").first
+    if search_box.count() > 0:
+        search_box.fill("")
+        search_box.type(target_text, delay=45)
+        time.sleep(1.0)
+
+    options = page.locator(".select2-results__option:not(.select2-results__message)")
+    lower_target = target_text.lower()
+    chosen_opt = None
+    available = []
+
+    for i in range(options.count()):
+        opt = options.nth(i)
+        txt = (opt.inner_text() or "").strip()
+        if not txt:
+            continue
+        available.append(txt)
+        if txt.lower() == lower_target:
+            chosen_opt = opt
+            break
+        if lower_target in txt.lower() and chosen_opt is None:
+            chosen_opt = opt
+
+    if chosen_opt is None:
+        page.keyboard.press("Escape")
+        raise RuntimeError(f"Opsi '{target_text}' tidak ditemukan pada #{select_id}. Tersedia: {available[:15]}")
+
+    chosen_opt.click()
+    time.sleep(0.8)
+
+    displayed = (select2_box.inner_text() or "").strip()
+    check_str = (must_contain or target_text).lower()
+    if check_str not in displayed.lower():
+        raise RuntimeError(f"Verifikasi #{select_id} gagal: diharapkan '{must_contain or target_text}', terbaca '{displayed}'.")
+
+    return displayed
 
 
 def select_referral_field(page, referral_text: str):
@@ -253,6 +225,11 @@ def select_referral_field(page, referral_text: str):
 
     ref_select = page.locator("select[name*='referral' i], select[id*='referral' i]").first
     if ref_select.count() > 0:
+        ref_id = ref_select.get_attribute("id")
+        if ref_id and page.locator(f"#select2-{ref_id}-container").count() > 0:
+            chosen = set_select2_by_text(page, ref_id, referral_text)
+            print(f"   -> Referral dipilih: {chosen}", flush=True)
+            return
         parent_box = ref_select.locator("..")
         if select_custom_dropdown(parent_box, referral_text):
             print(f"   -> Referral dipilih: {referral_text}", flush=True)
@@ -266,7 +243,7 @@ def select_referral_field(page, referral_text: str):
             print(f"   -> Referral dipilih: {referral_text}", flush=True)
             return
 
-    print(f"   -> Referral '{referral_text}' tidak cocok/ditemukan di form sign-up", flush=True)
+    raise RuntimeError(f"Referral '{referral_text}' tidak cocok/ditemukan di form sign-up.")
 
 
 def get_smailpro_email(page) -> str:
@@ -356,11 +333,9 @@ def fetch_otp_from_smailpro(page, timeout_sec: int = 90) -> str:
 def process_row(context, smail_page, row_data: dict) -> str:
     aiesec_page = context.new_page()
     try:
-        # 1. Ambil email temporary
         temp_email = get_smailpro_email(smail_page)
         print(f"   -> Menggunakan email: {temp_email}", flush=True)
 
-        # 2. Langsung ke halaman login/signup AIESEC & hindari redirect Google OAuth
         aiesec_page.goto("https://auth.aiesec.org/users/sign_in#login", wait_until="domcontentloaded")
         time.sleep(2)
         dismiss_popups(aiesec_page)
@@ -397,16 +372,13 @@ def process_row(context, smail_page, row_data: dict) -> str:
         if "accounts.google.com" in aiesec_page.url:
             raise RuntimeError("Halaman ter-redirect ke Google Sign-in, bukan halaman OTP email.")
 
-        # 3. Tunggu halaman "Confirm your email" / 6 kotak OTP muncul
         aiesec_page.get_by_text("Confirm your email", exact=False).or_(
             aiesec_page.locator("input[maxlength='1']").first
         ).first.wait_for(state="visible", timeout=20000)
 
-        # 4. Ambil OTP dari SmailPro
         otp_code = fetch_otp_from_smailpro(smail_page)
         print(f"   -> OTP ditemukan: {otp_code}", flush=True)
 
-        # 5. Masukkan OTP ke 6 kotak input & klik Verify
         aiesec_page.bring_to_front()
         otp_inputs = aiesec_page.locator("input[maxlength='1']")
         if otp_inputs.count() >= 6:
@@ -425,7 +397,6 @@ def process_row(context, smail_page, row_data: dict) -> str:
             verify_btn = aiesec_page.locator("button:has-text('Verify')").first
         verify_btn.click()
 
-        # 6. Halaman Create your AIESEC account
         aiesec_page.locator("text=/Create your AIESEC account/i").wait_for(state="visible", timeout=20000)
         time.sleep(1)
 
@@ -442,16 +413,11 @@ def process_row(context, smail_page, row_data: dict) -> str:
         phone_input.wait_for(state="visible", timeout=15000)
         phone_input.fill(row_data["phone"])
 
-        chosen_country = set_select2_by_text(aiesec_page, "country", "Indonesia")
-        if not chosen_country:
-            raise RuntimeError("Gagal memilih Country 'Indonesia'.")
+        chosen_country = set_select2_by_text(aiesec_page, "country", "Indonesia", must_contain="Indonesia")
         print(f"   -> Country dipilih: {chosen_country}", flush=True)
         time.sleep(1.2)
 
-        # Kunci Local Office langsung ke Universitas Diponegoro
-        chosen_lc = set_select2_by_text(aiesec_page, "lc_dropdown", TARGET_LOCAL_OFFICE)
-        if not chosen_lc:
-            raise RuntimeError(f"Local Office '{TARGET_LOCAL_OFFICE}' tidak ditemukan di dropdown.")
+        chosen_lc = set_select2_by_text(aiesec_page, "lc_dropdown", TARGET_LOCAL_OFFICE, must_contain="Diponegoro")
         print(f"   -> Local Office dipilih: {chosen_lc}", flush=True)
         time.sleep(0.6)
 
@@ -512,119 +478,110 @@ def process_row(context, smail_page, row_data: dict) -> str:
         dismiss_popups(aiesec_page)
         print(f"   -> Buka /profile/edit (URL: {aiesec_page.url})", flush=True)
 
-        if "aiesec.org/profile/edit" in aiesec_page.url:
-            pencil_btns = aiesec_page.locator("main button.ant-btn-link.p-0").locator("visible=true")
-            if pencil_btns.count() > 0:
-                try:
-                    pencil_btns.nth(0).scroll_into_view_if_needed()
-                    pencil_btns.nth(0).click(timeout=5000)
+        if "aiesec.org/profile/edit" not in aiesec_page.url:
+            raise RuntimeError(f"Gagal membuka /profile/edit (URL: {aiesec_page.url}).")
+
+        pencil_btns = aiesec_page.locator("main button.ant-btn-link.p-0").locator("visible=true")
+        if pencil_btns.count() == 0:
+            raise RuntimeError("Tombol pensil Profile Details tidak ditemukan.")
+
+        pencil_btns.nth(0).scroll_into_view_if_needed()
+        pencil_btns.nth(0).click(timeout=5000)
+        time.sleep(1.5)
+        print("   -> Klik pensil Profile Details", flush=True)
+
+        if row_data["gender"]:
+            gender_lbl = aiesec_page.get_by_text(re.compile(r"^\s*Gender\s*$", re.I)).first
+            g_block = gender_lbl.locator("xpath=ancestor::*[self::div or self::section][.//*[contains(@class,'ant-select') or self::select]][1]")
+            g_ctrl = g_block.locator("div.ant-select, select").locator("visible=true").first
+            if g_ctrl.count() == 0 or not select_custom_dropdown(g_ctrl, row_data["gender"], exact_prefer=True):
+                raise RuntimeError(f"Gender '{row_data['gender']}' gagal dipilih.")
+            print(f"   -> Gender dipilih: {row_data['gender']}", flush=True)
+
+        if row_data["dob"]:
+            dob_formatted = normalize_dob(row_data["dob"])
+            dob_input = aiesec_page.locator(
+                ".ant-picker-input input, input[placeholder*='Birth' i], input[placeholder*='date' i], input[type='date']"
+            ).locator("visible=true").first
+            if dob_input.count() == 0:
+                raise RuntimeError(f"DOB input tidak ditemukan (nilai: {dob_formatted}).")
+            dob_input.click(force=True)
+            time.sleep(0.3)
+            dob_input.fill(dob_formatted)
+            time.sleep(0.4)
+            aiesec_page.keyboard.press("Enter")
+            time.sleep(0.4)
+            print(f"   -> DOB diisi: {dob_formatted}", flush=True)
+
+        nat_lbl = aiesec_page.get_by_text(re.compile(r"Nationality", re.I)).first
+        n_block = nat_lbl.locator("xpath=ancestor::*[self::div or self::section][.//*[contains(@class,'ant-select') or self::select]][1]")
+        n_ctrl = n_block.locator("div.ant-select, select").locator("visible=true").first
+        if n_ctrl.count() == 0 or not select_custom_dropdown(n_ctrl, "Indonesia"):
+            raise RuntimeError("Nationality 'Indonesia' gagal dipilih.")
+        print("   -> Nationality dipilih: Indonesia", flush=True)
+
+        save_profile_btn = aiesec_page.locator("button:has-text('Save')").locator("visible=true").first
+        if save_profile_btn.count() == 0:
+            raise RuntimeError("Tombol Save profil tidak ditemukan.")
+        save_profile_btn.scroll_into_view_if_needed()
+        save_profile_btn.click(force=True)
+        time.sleep(2.5)
+        print("   -> Klik Save profil", flush=True)
+
+        # 8. Edit Skills
+        skills_list = [s.strip() for s in row_data["skills"].split(",") if s.strip()]
+        levels_list = [l.strip() for l in row_data["levels"].split(",") if l.strip()]
+
+        if skills_list:
+            skills_heading = aiesec_page.locator("main h1, main h2, main h3, main h4, main div, main span").filter(
+                has_text=re.compile(r"^\s*Skills\s*$", re.I)
+            ).first
+            skills_opened = False
+            if skills_heading.count() > 0:
+                skills_header = skills_heading.locator("xpath=ancestor::*[.//*[self::button or self::svg]][1]").first
+                skills_pencil = skills_header.locator("button.ant-btn-link.p-0, button:has(svg)").locator("visible=true").first
+                if skills_pencil.count() > 0:
+                    skills_pencil.scroll_into_view_if_needed()
+                    skills_pencil.click(force=True)
                     time.sleep(1.5)
-                    print("   -> Klik pensil Profile Details", flush=True)
-                except Exception as e:
-                    print(f"   -> Gagal klik pensil profil: {e}", flush=True)
+                    skills_opened = True
+                    print("   -> Klik pensil Skills", flush=True)
 
-            if row_data["gender"]:
-                gender_lbl = aiesec_page.get_by_text(re.compile(r"^\s*Gender\s*$", re.I)).first
-                if gender_lbl.count() > 0:
-                    g_block = gender_lbl.locator("xpath=ancestor::*[self::div or self::section][.//*[contains(@class,'ant-select') or self::select]][1]")
-                    g_ctrl = g_block.locator("div.ant-select, select").locator("visible=true").first
-                    if g_ctrl.count() > 0 and select_custom_dropdown(g_ctrl, row_data["gender"], exact_prefer=True):
-                        print(f"   -> Gender dipilih: {row_data['gender']}", flush=True)
-                    else:
-                        print(f"   -> Gender '{row_data['gender']}' belum terpilih", flush=True)
+            if not skills_opened and pencil_btns.count() > 1:
+                pencil_btns.nth(1).scroll_into_view_if_needed()
+                pencil_btns.nth(1).click(force=True)
+                time.sleep(1.5)
+                skills_opened = True
+                print("   -> Klik pensil alternatif Skills", flush=True)
 
-            if row_data["dob"]:
-                dob_formatted = normalize_dob(row_data["dob"])
-                dob_input = aiesec_page.locator(
-                    ".ant-picker-input input, input[placeholder*='Birth' i], input[placeholder*='date' i], input[type='date']"
-                ).locator("visible=true").first
-                if dob_input.count() > 0:
-                    dob_input.click(force=True)
-                    time.sleep(0.3)
-                    dob_input.fill(dob_formatted)
-                    time.sleep(0.4)
-                    aiesec_page.keyboard.press("Enter")
-                    time.sleep(0.4)
-                    print(f"   -> DOB diisi: {dob_formatted}", flush=True)
-                else:
-                    print(f"   -> DOB input tidak ditemukan (nilai: {dob_formatted})", flush=True)
+            if not skills_opened:
+                raise RuntimeError("Tombol edit Skills tidak bisa dibuka.")
 
-            nat_lbl = aiesec_page.get_by_text(re.compile(r"Nationality", re.I)).first
-            if nat_lbl.count() > 0:
-                n_block = nat_lbl.locator("xpath=ancestor::*[self::div or self::section][.//*[contains(@class,'ant-select') or self::select]][1]")
-                n_ctrl = n_block.locator("div.ant-select, select").locator("visible=true").first
-                if n_ctrl.count() > 0 and select_custom_dropdown(n_ctrl, "Indonesia"):
-                    print("   -> Nationality dipilih: Indonesia", flush=True)
-                else:
-                    print("   -> Nationality 'Indonesia' belum terpilih", flush=True)
+            for idx, skill_name in enumerate(skills_list):
+                level_name = levels_list[idx] if idx < len(levels_list) else (levels_list[-1] if levels_list else "Beginner")
 
-            save_profile_btn = aiesec_page.locator("button:has-text('Save')").locator("visible=true").first
-            if save_profile_btn.count() > 0:
-                save_profile_btn.scroll_into_view_if_needed()
-                save_profile_btn.click(force=True)
-                time.sleep(2.5)
-                print("   -> Klik Save profil", flush=True)
+                add_skill_btn = aiesec_page.locator("button:has-text('Add skill'), button:has-text('Add Skill'), a:has-text('Add skill')").locator("visible=true").first
+                if add_skill_btn.count() > 0 and idx > 0:
+                    add_skill_btn.click(force=True)
+                    time.sleep(0.8)
 
-            # 8. Edit Skills
-            skills_list = [s.strip() for s in row_data["skills"].split(",") if s.strip()]
-            levels_list = [l.strip() for l in row_data["levels"].split(",") if l.strip()]
+                visible_selects = aiesec_page.locator("main div.ant-select").locator("visible=true")
+                if visible_selects.count() < 2:
+                    raise RuntimeError(f"Dropdown skill/level belum terbuka untuk '{skill_name}'.")
 
-            if skills_list:
-                skills_heading = aiesec_page.locator("main h1, main h2, main h3, main h4, main div, main span").filter(
-                    has_text=re.compile(r"^\s*Skills\s*$", re.I)
-                ).first
-                skills_opened = False
-                if skills_heading.count() > 0:
-                    skills_header = skills_heading.locator("xpath=ancestor::*[.//*[self::button or self::svg]][1]").first
-                    skills_pencil = skills_header.locator("button.ant-btn-link.p-0, button:has(svg)").locator("visible=true").first
-                    if skills_pencil.count() > 0:
-                        try:
-                            skills_pencil.scroll_into_view_if_needed()
-                            skills_pencil.click(force=True)
-                            time.sleep(1.5)
-                            skills_opened = True
-                            print("   -> Klik pensil Skills", flush=True)
-                        except Exception as e:
-                            print(f"   -> Gagal klik pensil Skills: {e}", flush=True)
+                ok_skill = select_custom_dropdown(visible_selects.nth(-2), skill_name)
+                ok_level = select_custom_dropdown(visible_selects.nth(-1), level_name)
+                if not (ok_skill and ok_level):
+                    raise RuntimeError(f"Gagal memilih skill '{skill_name}' atau level '{level_name}'.")
+                print(f"   -> Skill diproses: {skill_name} ({level_name})", flush=True)
 
-                if not skills_opened and pencil_btns.count() > 1:
-                    try:
-                        pencil_btns.nth(1).scroll_into_view_if_needed()
-                        pencil_btns.nth(1).click(force=True)
-                        time.sleep(1.5)
-                        skills_opened = True
-                        print("   -> Klik pensil alternatif Skills", flush=True)
-                    except Exception:
-                        pass
-
-                saved_any_skill = False
-                for idx, skill_name in enumerate(skills_list):
-                    level_name = levels_list[idx] if idx < len(levels_list) else (levels_list[-1] if levels_list else "Beginner")
-
-                    add_skill_btn = aiesec_page.locator("button:has-text('Add skill'), button:has-text('Add Skill'), a:has-text('Add skill')").locator("visible=true").first
-                    if add_skill_btn.count() > 0 and idx > 0:
-                        add_skill_btn.click(force=True)
-                        time.sleep(0.8)
-
-                    visible_selects = aiesec_page.locator("main div.ant-select").locator("visible=true")
-                    if visible_selects.count() >= 2:
-                        ok_skill = select_custom_dropdown(visible_selects.nth(-2), skill_name)
-                        ok_level = select_custom_dropdown(visible_selects.nth(-1), level_name)
-                        if ok_skill or ok_level:
-                            saved_any_skill = True
-                            print(f"   -> Skill diproses: {skill_name} ({level_name})", flush=True)
-                        else:
-                            print(f"   -> Opsi skill '{skill_name}' tidak ditemukan", flush=True)
-                    else:
-                        print(f"   -> Dropdown skill/level belum terbuka untuk '{skill_name}'", flush=True)
-
-                if saved_any_skill:
-                    save_skills_btn = aiesec_page.locator("button:has-text('Save')").locator("visible=true").last
-                    if save_skills_btn.count() > 0:
-                        save_skills_btn.scroll_into_view_if_needed()
-                        save_skills_btn.click(force=True)
-                        time.sleep(2.5)
-                        print(f"   -> Klik Save skills ({skills_list})", flush=True)
+            save_skills_btn = aiesec_page.locator("button:has-text('Save')").locator("visible=true").last
+            if save_skills_btn.count() == 0:
+                raise RuntimeError("Tombol Save skills tidak ditemukan.")
+            save_skills_btn.scroll_into_view_if_needed()
+            save_skills_btn.click(force=True)
+            time.sleep(2.5)
+            print(f"   -> Klik Save skills ({skills_list})", flush=True)
 
         # 9. Log out
         menu_btn = aiesec_page.locator("header button, nav button").locator("visible=true").last
