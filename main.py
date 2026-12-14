@@ -9,6 +9,7 @@ from playwright.sync_api import sync_playwright
 
 SPREADSHEET_ID = "1CdmmoWtn8wB19gz9LiEgojxHSCwUruEo1IM-5u6E2NM"
 SHEET_NAME = "Central Data"
+TARGET_LOCAL_OFFICE = "Universitas Diponegoro"  # Dikunci langsung ke Universitas Diponegoro
 
 
 def connect_sheet():
@@ -176,19 +177,31 @@ def select_custom_dropdown(container, option_text: str, exact_prefer: bool = Fal
         time.sleep(0.6)
         return True
 
-    # Tutup dropdown tanpa memilih opsi acak jika tidak cocok
     page.keyboard.press("Escape")
     time.sleep(0.4)
     return False
 
 
-def set_select2_by_text(page, select_id: str, target_text: str) -> bool:
-    """Memilih opsi pada <select> Select2 berdasarkan teks opsi dan memicu event change."""
+def set_select2_by_text(page, select_id: str, target_text: str) -> str | None:
+    """Memilih opsi pada <select> Select2 berdasarkan teks opsi, memicu event change, dan mengembalikan teks terpilih."""
     target_text = target_text.strip()
     if not target_text:
-        return False
+        return None
 
-    matched_val = page.evaluate("""({ selectId, targetText }) => {
+    # Tunggu opsi Select2 terisi (khususnya lc_dropdown yang dimuat setelah country dipilih)
+    try:
+        page.wait_for_function(
+            """(id) => {
+                const el = document.getElementById(id);
+                return el && el.options && el.options.length > 1;
+            }""",
+            arg=select_id,
+            timeout=12000,
+        )
+    except Exception:
+        pass
+
+    matched_text = page.evaluate("""({ selectId, targetText }) => {
         const sel = document.getElementById(selectId);
         if (!sel) return null;
         const lower = targetText.toLowerCase();
@@ -203,12 +216,12 @@ def set_select2_by_text(page, select_id: str, target_text: str) -> bool:
         if (window.jQuery) {
             window.jQuery(sel).val(opt.value).trigger('change');
         }
-        return opt.value;
+        return (opt.text || '').trim();
     }""", {"selectId": select_id, "targetText": target_text})
 
-    if matched_val:
+    if matched_text:
         time.sleep(1.0)
-        return True
+        return matched_text
 
     select2_box = page.locator(f"#select2-{select_id}-container").first
     if select2_box.count() > 0:
@@ -223,12 +236,13 @@ def set_select2_by_text(page, select_id: str, target_text: str) -> bool:
                 has_text=re.compile(re.escape(target_text), re.I)
             ).first
             if opt_row.count() > 0:
+                chosen_label = (opt_row.inner_text() or "").strip()
                 opt_row.click(force=True)
                 time.sleep(0.8)
-                return True
+                return chosen_label
             page.keyboard.press("Escape")
             time.sleep(0.4)
-    return False
+    return None
 
 
 def select_referral_field(page, referral_text: str):
@@ -237,7 +251,6 @@ def select_referral_field(page, referral_text: str):
     if not referral_text:
         return
 
-    # Cek dulu apakah ada <select> khusus referral
     ref_select = page.locator("select[name*='referral' i], select[id*='referral' i]").first
     if ref_select.count() > 0:
         parent_box = ref_select.locator("..")
@@ -245,7 +258,6 @@ def select_referral_field(page, referral_text: str):
             print(f"   -> Referral dipilih: {referral_text}", flush=True)
             return
 
-    # Cari blok yang memiliki teks Referral / hear about us
     ref_label = page.get_by_text(re.compile(r"Referral|Where did you first hear", re.I)).first
     if ref_label.count() > 0:
         ref_block = ref_label.locator("xpath=ancestor::*[self::div or self::section or self::form][1]")
@@ -262,18 +274,25 @@ def get_smailpro_email(page) -> str:
         page.goto("https://smailpro.com/", wait_until="domcontentloaded")
         time.sleep(3)
 
-    for _ in range(15):
-        email_input = page.locator("input[value*='@']").first
-        if email_input.count() > 0:
-            val = email_input.input_value().strip()
-            if "@" in val:
-                return val
+    for _ in range(25):
+        email_inputs = page.locator("input")
+        for i in range(email_inputs.count()):
+            try:
+                val = (email_inputs.nth(i).input_value() or "").strip()
+                if "@" in val and "." in val.split("@")[-1]:
+                    return val
+            except Exception:
+                continue
 
-        text_matches = page.locator("text=/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/").all_inner_texts()
-        for t in text_matches:
-            t = t.strip()
-            if "@" in t and "no-reply" not in t and "smailpro" not in t:
-                return t
+        try:
+            body_text = page.locator("body").inner_text()
+            for candidate in re.findall(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", body_text):
+                low = candidate.lower()
+                if not any(skip in low for skip in ("smailpro", "no-reply", "noreply", "example.com", "support@")):
+                    return candidate
+        except Exception:
+            pass
+
         time.sleep(1)
 
     raise RuntimeError("Gagal mengambil alamat email dari SmailPro.")
@@ -423,12 +442,18 @@ def process_row(context, smail_page, row_data: dict) -> str:
         phone_input.wait_for(state="visible", timeout=15000)
         phone_input.fill(row_data["phone"])
 
-        set_select2_by_text(aiesec_page, "country", "Indonesia")
-        time.sleep(1.0)
+        chosen_country = set_select2_by_text(aiesec_page, "country", "Indonesia")
+        if not chosen_country:
+            raise RuntimeError("Gagal memilih Country 'Indonesia'.")
+        print(f"   -> Country dipilih: {chosen_country}", flush=True)
+        time.sleep(1.2)
 
-        if row_data["local_office"]:
-            set_select2_by_text(aiesec_page, "lc_dropdown", row_data["local_office"])
-            time.sleep(0.6)
+        # Kunci Local Office langsung ke Universitas Diponegoro
+        chosen_lc = set_select2_by_text(aiesec_page, "lc_dropdown", TARGET_LOCAL_OFFICE)
+        if not chosen_lc:
+            raise RuntimeError(f"Local Office '{TARGET_LOCAL_OFFICE}' tidak ditemukan di dropdown.")
+        print(f"   -> Local Office dipilih: {chosen_lc}", flush=True)
+        time.sleep(0.6)
 
         if row_data["referral"]:
             select_referral_field(aiesec_page, row_data["referral"])
@@ -647,7 +672,6 @@ def main():
             last_name = row[3].strip()
             password = row[4].strip()
             phone = clean_phone(row[5])
-            local_office = row[6].strip()
             referral = row[7].strip()
             dob = row[8].strip()
             status_j = row[9].strip().upper()
@@ -662,13 +686,13 @@ def main():
                 print(f"[Row {row_num}] {first_name} sudah TRUE, dilewati.", flush=True)
                 continue
 
-            print(f"\n[Row {row_num}] Memproses: {first_name} {last_name}...", flush=True)
+            print(f"\n[Row {row_num}] Memproses: {first_name} {last_name} (LC: {TARGET_LOCAL_OFFICE})...", flush=True)
             row_data = {
                 "first_name": first_name,
                 "last_name": last_name,
                 "password": password,
                 "phone": phone,
-                "local_office": local_office,
+                "local_office": TARGET_LOCAL_OFFICE,
                 "referral": referral,
                 "dob": dob,
                 "gender": gender,
