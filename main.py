@@ -9,7 +9,10 @@ from playwright.sync_api import sync_playwright
 
 SPREADSHEET_ID = "1CdmmoWtn8wB19gz9LiEgojxHSCwUruEo1IM-5u6E2NM"
 SHEET_NAME = "Central Data"
-TARGET_LOCAL_OFFICE = "Universitas Diponegoro"
+
+TARGET_UNIV_TEXT = "Universitas Diponegoro"
+TARGET_UNIV_VALUE = "1231"
+TARGET_UNIV_DATA_ID = "4337"
 
 
 def connect_sheet():
@@ -161,7 +164,6 @@ def set_select2_by_text(page, select_id: str, target_text: str, must_contain: st
     if not target_text:
         raise RuntimeError(f"Target teks kosong untuk #{select_id}.")
 
-    # Tunggu opsi pada <select> selesai terisi (misalnya daftar LC setelah memilih Country)
     page.wait_for_function(
         """(id) => {
             const el = document.getElementById(id);
@@ -217,33 +219,104 @@ def set_select2_by_text(page, select_id: str, target_text: str, must_contain: st
     return displayed
 
 
+def select_undip_local_office(page, select_id: str = "lc_dropdown") -> str:
+    """Memilih Universitas Diponegoro berdasarkan dataId='4337' / value='1231' / text='Universitas Diponegoro'."""
+    page.wait_for_function(
+        """(id) => {
+            const el = document.getElementById(id);
+            return el && el.options && el.options.length > 1;
+        }""",
+        arg=select_id,
+        timeout=15000,
+    )
+
+    matched = page.evaluate(
+        """({ selectId, targetText, targetVal, targetDataId }) => {
+            const sel = document.getElementById(selectId);
+            if (!sel) return null;
+
+            const opts = Array.from(sel.options);
+            const opt =
+                opts.find(o => {
+                    const dId = o.getAttribute('data-id') || o.dataset?.id || '';
+                    return String(dId).trim() === String(targetDataId).trim();
+                }) ||
+                opts.find(o => {
+                    const txt = (o.text || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                    return txt === targetText.toLowerCase() || txt.includes('universitas diponegoro');
+                }) ||
+                opts.find(o => {
+                    const txt = (o.text || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                    return String(o.value).trim() === String(targetVal).trim() && txt.includes('diponegoro');
+                });
+
+            if (!opt) return null;
+
+            sel.value = opt.value;
+            sel.dispatchEvent(new Event('input', { bubbles: true }));
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            if (window.jQuery) {
+                window.jQuery(sel).val(opt.value).trigger('change');
+            }
+
+            return {
+                text: (opt.text || '').trim(),
+                value: opt.value,
+                dataId: opt.getAttribute('data-id') || opt.dataset?.id || ''
+            };
+        }""",
+        {
+            "selectId": select_id,
+            "targetText": TARGET_UNIV_TEXT,
+            "targetVal": TARGET_UNIV_VALUE,
+            "targetDataId": TARGET_UNIV_DATA_ID,
+        },
+    )
+
+    if matched:
+        time.sleep(0.8)
+        box = page.locator(f"#select2-{select_id}-container").first
+        displayed = (box.inner_text() or "").strip() if box.count() > 0 else matched["text"]
+        if "diponegoro" in displayed.lower():
+            return f"{displayed} (val={matched['value']}, dataId={matched['dataId'] or TARGET_UNIV_DATA_ID})"
+
+    # Fallback lewat UI Select2 jika DOM select belum menyinkronkan tampilan
+    return set_select2_by_text(page, select_id, TARGET_UNIV_TEXT, must_contain="Diponegoro")
+
+
 def select_referral_field(page, referral_text: str):
-    """Memilih Referral secara spesifik pada halaman sign-up tanpa memilih opsi acak."""
-    referral_text = referral_text.strip()
-    if not referral_text:
+    """Memilih opsi Referral berdasarkan pencocokan teks/value eksak pada <select>."""
+    target = " ".join(str(referral_text or "").split()).casefold()
+    if not target:
         return
 
-    ref_select = page.locator("select[name*='referral' i], select[id*='referral' i]").first
-    if ref_select.count() > 0:
-        ref_id = ref_select.get_attribute("id")
-        if ref_id and page.locator(f"#select2-{ref_id}-container").count() > 0:
-            chosen = set_select2_by_text(page, ref_id, referral_text)
-            print(f"   -> Referral dipilih: {chosen}", flush=True)
-            return
-        parent_box = ref_select.locator("..")
-        if select_custom_dropdown(parent_box, referral_text):
-            print(f"   -> Referral dipilih: {referral_text}", flush=True)
-            return
+    matched_label = page.evaluate("""(wanted) => {
+        const selects = Array.from(document.querySelectorAll('select'));
+        const refSelect = selects.find(s =>
+            ((s.id || '') + ' ' + (s.name || '')).toLowerCase().includes('referral') ||
+            Array.from(s.options).some(o => (o.text || '').toLowerCase().includes('where did you first hear'))
+        );
+        if (!refSelect) return null;
 
-    ref_label = page.get_by_text(re.compile(r"Referral|Where did you first hear", re.I)).first
-    if ref_label.count() > 0:
-        ref_block = ref_label.locator("xpath=ancestor::*[self::div or self::section or self::form][1]")
-        ref_control = ref_block.locator("div.ant-select, [class*='select'], button[role='combobox'], select").locator("visible=true").first
-        if ref_control.count() > 0 and select_custom_dropdown(ref_control, referral_text):
-            print(f"   -> Referral dipilih: {referral_text}", flush=True)
-            return
+        const norm = v => (v || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        const opt = Array.from(refSelect.options).find(o =>
+            o.value && (norm(o.text) === wanted || norm(o.value) === wanted)
+        );
+        if (!opt) return null;
 
-    raise RuntimeError(f"Referral '{referral_text}' tidak cocok/ditemukan di form sign-up.")
+        refSelect.value = opt.value;
+        refSelect.dispatchEvent(new Event('input', { bubbles: true }));
+        refSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        if (window.jQuery) {
+            window.jQuery(refSelect).val(opt.value).trigger('change');
+        }
+        return (opt.text || opt.value).trim();
+    }""", target)
+
+    if not matched_label:
+        raise RuntimeError(f"Referral '{referral_text}' tidak cocok/ditemukan di opsi dropdown.")
+
+    print(f"   -> Referral dipilih: {matched_label}", flush=True)
 
 
 def get_smailpro_email(page) -> str:
@@ -417,7 +490,7 @@ def process_row(context, smail_page, row_data: dict) -> str:
         print(f"   -> Country dipilih: {chosen_country}", flush=True)
         time.sleep(1.2)
 
-        chosen_lc = set_select2_by_text(aiesec_page, "lc_dropdown", TARGET_LOCAL_OFFICE, must_contain="Diponegoro")
+        chosen_lc = select_undip_local_office(aiesec_page, "lc_dropdown")
         print(f"   -> Local Office dipilih: {chosen_lc}", flush=True)
         time.sleep(0.6)
 
@@ -643,13 +716,13 @@ def main():
                 print(f"[Row {row_num}] {first_name} sudah TRUE, dilewati.", flush=True)
                 continue
 
-            print(f"\n[Row {row_num}] Memproses: {first_name} {last_name} (LC: {TARGET_LOCAL_OFFICE})...", flush=True)
+            print(f"\n[Row {row_num}] Memproses: {first_name} {last_name} (LC: {TARGET_UNIV_TEXT} / dataId={TARGET_UNIV_DATA_ID})...", flush=True)
             row_data = {
                 "first_name": first_name,
                 "last_name": last_name,
                 "password": password,
                 "phone": phone,
-                "local_office": TARGET_LOCAL_OFFICE,
+                "local_office": TARGET_UNIV_TEXT,
                 "referral": referral,
                 "dob": dob,
                 "gender": gender,
