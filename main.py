@@ -1,609 +1,700 @@
-# main.py
-"""
-AIESEC account automation: sign-up + profile edit + Google Sheets update.
-All browser work (AIESEC + SmailPro) uses Playwright — no smailpro-api,
-no python-dateutil.
-
-Install:
-    pip install playwright gspread google-auth
-    python -m playwright install --with-deps chromium
-
-Run:
-    xvfb-run --auto-servernum --server-args="-screen 0 1366x768x24" python main.py
-
-Env required:
-    GOOGLE_SHEET_ID
-    GOOGLE_APPLICATION_CREDENTIALS   (path to service-account json)
-Optional:
-    START_ROW / END_ROW              (defaults: 4 / 4)
-    HEADLESS                         (defaults: 1)
-"""
-
-from __future__ import annotations
-
-import logging
 import os
 import re
+import json
 import time
 from datetime import datetime
-from typing import Iterable, Optional, Union
-
 import gspread
 from google.oauth2.service_account import Credentials
-from playwright.sync_api import (
-    BrowserContext,
-    Locator,
-    Page,
-    TimeoutError as PlaywrightTimeoutError,
-    sync_playwright,
-)
+from playwright.sync_api import sync_playwright
 
-# ---------------------------------------------------------------------------
-# Config
-# ---------------------------------------------------------------------------
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)-7s | %(message)s",
-)
-log = logging.getLogger("bot")
-
-SHEET_ID = os.environ["GOOGLE_SHEET_ID"]
+SPREADSHEET_ID = "1CdmmoWtn8wB19gz9LiEgojxHSCwUruEo1IM-5u6E2NM"
 SHEET_NAME = "Central Data"
-START_ROW = int(os.environ.get("START_ROW", "4"))
-END_ROW = int(os.environ.get("END_ROW", str(START_ROW)))
-HEADLESS = os.environ.get("HEADLESS", "1") != "0"
-
-AUTH_URL = "https://auth.aiesec.org/users/sign_in#login"
-PROFILE_URL = "https://aiesec.org/profile/edit"
-SMAILPRO_URL = "https://smailpro.com/"
-
-SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
-
-DEFAULT_T = 30_000       # ms
-NAV_T = 60_000           # ms
-OTP_T = 180              # s
-
-# ---------------------------------------------------------------------------
-# Google Sheets
-# ---------------------------------------------------------------------------
-
-class SheetRepo:
-    def __init__(self) -> None:
-        creds = Credentials.from_service_account_file(
-            os.environ["GOOGLE_APPLICATION_CREDENTIALS"], scopes=SCOPES
-        )
-        self.ws = gspread.authorize(creds).open_by_key(SHEET_ID).worksheet(SHEET_NAME)
-
-    def row(self, r: int) -> list[str]:
-        vals = self.ws.row_values(r)
-        return vals + [""] * (15 - len(vals))
-
-    def set(self, r: int, c: int, v: str) -> None:
-        self.ws.update_cell(r, c, v)
-
-    def mark_success(self, r: int, email: str) -> None:
-        self.set(r, 10, "TRUE")   # J
-        self.set(r, 15, email)    # O
 
 
-# ---------------------------------------------------------------------------
-# Normalisasi data
-# ---------------------------------------------------------------------------
+def connect_sheet():
+    creds_json = os.environ.get("GOOGLE_CREDENTIALS")
+    if not creds_json:
+        raise ValueError("Environment variable GOOGLE_CREDENTIALS tidak ditemukan!")
 
-def norm_phone(raw: str) -> str:
-    d = re.sub(r"\D", "", raw or "")
-    if d.startswith("62"):
-        d = d[2:]
-    elif d.startswith("0"):
-        d = d[1:]
-    return d
-
-
-def norm_gender(raw: str) -> str:
-    v = (raw or "").strip().lower()
-    if v in {"male", "laki-laki", "laki laki", "pria", "m"}:
-        return "Male"
-    if v in {"female", "perempuan", "wanita", "f"}:
-        return "Female"
-    return (raw or "").strip()
+    creds_dict = json.loads(creds_json)
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive"
+    ]
+    creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
+    client = gspread.authorize(creds)
+    return client.open_by_key(SPREADSHEET_ID).worksheet(SHEET_NAME)
 
 
-def norm_dob(raw: str) -> str:
-    """'19th October, 2005' -> '2005-10-19'. No external deps."""
-    raw = (raw or "").strip()
-    if not raw:
-        raise ValueError("DOB kosong")
-    # ISO fast path
-    try:
-        return datetime.strptime(raw, "%Y-%m-%d").strftime("%Y-%m-%d")
-    except ValueError:
-        pass
-    # strip ordinals: 1st, 2nd, 3rd, 19th
-    cleaned = re.sub(r"(\d+)(st|nd|rd|th)", r"\1", raw, flags=re.I)
-    for fmt in (
-        "%d %B, %Y", "%d %B %Y",
-        "%B %d, %Y", "%B %d %Y",
-        "%d/%m/%Y", "%d-%m-%Y",
-        "%Y/%m/%d", "%d %b, %Y", "%d %b %Y",
-    ):
+def clean_phone(phone_raw: str) -> str:
+    digits = re.sub(r"\D", "", str(phone_raw))
+    if digits.startswith("62"):
+        digits = digits[2:]
+    elif digits.startswith("0"):
+        digits = digits[1:]
+    return digits
+
+
+def normalize_dob(dob_raw: str) -> str:
+    """Mengubah format seperti '19th October, 2005' menjadi '2005-10-19'."""
+    s = str(dob_raw).strip()
+    if not s:
+        return ""
+    cleaned = re.sub(r"(\d+)(st|nd|rd|th)", r"\1", s, flags=re.I).replace(",", "").strip()
+    for fmt in ("%d %B %Y", "%d %b %Y", "%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"):
         try:
-            return datetime.strptime(cleaned, fmt).strftime("%Y-%m-%d")
+            dt = datetime.strptime(cleaned, fmt)
+            return dt.strftime("%Y-%m-%d")
         except ValueError:
             continue
-    raise ValueError(f"Format DOB tidak dikenali: {raw!r}")
+    return s
 
 
-# ---------------------------------------------------------------------------
-# SmailPro via Playwright UI
-# ---------------------------------------------------------------------------
-
-class SmailProInbox:
-    """
-    Buka SmailPro di tab terpisah dalam BrowserContext yang sama.
-    Semua operasi defensif terhadap overlay iklan.
-    """
-
-    def __init__(self, context: BrowserContext) -> None:
-        self.ctx = context
-        self.tab = context.new_page()
-        self.tab.set_default_timeout(DEFAULT_T)
-        self.email: Optional[str] = None
-
-    def _dismiss_ads(self) -> None:
-        for sel in (
-            "div[id^='dismiss-button']",
-            "button[aria-label='Close']",
-            "button.close",
-            ".interstitial button",
-            ".ads-close",
-        ):
-            try:
-                el = self.tab.locator(sel).first
-                if el.is_visible(timeout=800):
-                    el.click(force=True, timeout=1500)
-                    log.debug("Overlay ditutup: %s", sel)
-            except Exception:
-                continue
-
-    def _close_ad_tabs(self) -> None:
-        for p in list(self.ctx.pages):
-            if p is self.tab or p.is_closed():
-                continue
-            try:
-                url = p.url
-                if any(k in url for k in ("doubleclick", "google_ads", "googlesyndication", "adsystem")):
-                    p.close()
-            except Exception:
-                continue
-
-    def create_email(self) -> str:
-        log.info("Membuka SmailPro ...")
-        self.tab.goto(SMAILPRO_URL, wait_until="domcontentloaded", timeout=NAV_T)
-        self._close_ad_tabs()
-        self._dismiss_ads()
-
-        # klik tombol generate / refresh
-        clicked = False
-        for label in ("Refresh", "Generate", "New Email", "Get Email", "Create", "Copy"):
-            try:
-                btn = self.tab.get_by_role("button", name=re.compile(label, re.I)).first
-                if btn.is_visible(timeout=1200):
-                    btn.click(timeout=3000)
-                    clicked = True
-                    log.info("Tombol '%s' diklik", label)
-                    break
-            except Exception:
-                continue
-        if not clicked:
-            log.warning("Tombol generate tidak terdeteksi, coba ambil field langsung")
-
-        # baca alamat email dari field
-        addr = self._read_email_field()
-        if not addr:
-            raise RuntimeError("Email SmailPro tidak terdeteksi (struktur UI berubah?)")
-        self.email = addr
-        log.info("Email SmailPro: %s", addr)
-        return addr
-
-    def _read_email_field(self, timeout_s: int = 30) -> Optional[str]:
-        deadline = time.time() + timeout_s
-        while time.time() < deadline:
-            self._dismiss_ads()
-            for loc in (
-                self.tab.locator("input[readonly][type='text']").first,
-                self.tab.locator("textarea[readonly]").first,
-                self.tab.locator("input[type='text']").first,
-            ):
-                try:
-                    if not loc.is_visible(timeout=800):
-                        continue
-                    val = (loc.input_value() or "").strip()
-                    if "@" in val and "." in val:
-                        return val
-                except Exception:
-                    continue
-            # fallback: cari teks yang menyerupai email di body
-            try:
-                txt = self.tab.inner_text("body")
-                m = re.search(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", txt)
-                if m:
-                    return m.group(0)
-            except Exception:
-                pass
-            time.sleep(2)
-        return None
-
-    def _refresh_inbox(self) -> None:
-        for label in ("Refresh", "Reload", "Check"):
-            try:
-                btn = self.tab.get_by_role("button", name=re.compile(label, re.I)).first
-                if btn.is_visible(timeout=800):
-                    btn.click(timeout=2500)
-                    return
-            except Exception:
-                continue
-        try:
-            self.tab.reload(wait_until="domcontentloaded", timeout=NAV_T)
-        except Exception:
-            pass
-
-    def wait_for_otp(self, timeout_s: int = OTP_T) -> str:
-        if not self.email:
-            raise RuntimeError("create_email() belum dipanggil")
-        log.info("Menunggu OTP untuk %s ...", self.email)
-        deadline = time.time() + timeout_s
-        while time.time() < deadline:
-            self._close_ad_tabs()
-            self._dismiss_ads()
-            self._refresh_inbox()
-            time.sleep(4)
-
-            body = ""
-            try:
-                body = self.tab.inner_text("body")
-            except Exception:
-                pass
-
-            if re.search(r"aiesec", body, re.I) or re.search(r"\botp\b", body, re.I):
-                # coba buka email jika perlu (kadang OTP ada di preview)
-                m = re.search(r"\b(\d{6})\b", body)
-                if m:
-                    log.info("OTP ditemukan: %s", m.group(1))
-                    return m.group(1)
-                # klik item email
-                try:
-                    self.tab.get_by_text(re.compile("aiesec|otp", re.I)).first.click(timeout=2500)
-                    time.sleep(2)
-                    body2 = self.tab.inner_text("body")
-                    m = re.search(r"\b(\d{6})\b", body2)
-                    if m:
-                        log.info("OTP ditemukan: %s", m.group(1))
-                        return m.group(1)
-                except Exception:
-                    pass
-            time.sleep(2)
-        raise TimeoutError(f"OTP tidak diterima dalam {timeout_s}s")
-
-    def close(self) -> None:
-        try:
-            self.tab.close()
-        except Exception:
-            pass
-
-
-# ---------------------------------------------------------------------------
-# Ant Design helpers
-# ---------------------------------------------------------------------------
-
-Loc = Union[str, Locator]
-
-
-def _as_loc(page: Page, x: Loc) -> Locator:
-    return x if isinstance(x, Locator) else page.locator(x).first
-
-
-def _visible_dropdown(page: Page) -> Locator:
-    return page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)").last
-
-
-def pick_ant(page: Page, trigger: Loc, option: str, *, exact: bool = True) -> None:
-    """Pilih opsi pada Ant Design Select. Raise jika opsi tidak ada."""
-    trig = _as_loc(page, trigger)
-    trig.wait_for(state="visible", timeout=DEFAULT_T)
-    trig.click()
-
-    dd = _visible_dropdown(page)
-    dd.wait_for(state="visible", timeout=DEFAULT_T)
-
-    opt = dd.get_by_text(option, exact=exact)
-    if opt.count() == 0:
-        # fallback by data-value (case-insensitive)
-        opt = dd.locator(
-            f".ant-select-item-option[data-value='{option}']"
-        )
-    if opt.count() == 0:
-        # case-insensitive text
-        opt = dd.locator(
-            f".ant-select-item-option:has-text('{option}')"
-        )
-    if opt.count() == 0:
-        available = dd.locator(".ant-select-item-option").all_inner_texts()
-        raise ValueError(
-            f"Opsi '{option}' tidak ditemukan. Tersedia: {available}"
-        )
-
-    opt.first.scroll_into_view_if_needed()
-    opt.first.click()
-    try:
-        dd.wait_for(state="hidden", timeout=3000)
-    except PlaywrightTimeoutError:
-        pass
-    log.info("Select '%s' -> '%s'", option, option)
-
-
-def find_ant_by_label(page: Page, label: str) -> Optional[Locator]:
-    """Cari .ant-select terdekat yang berlabel <label>."""
-    # 1) via has-text pada container kecil
-    loc = page.locator(
-        f"div:has(> label:has-text('{label}')) .ant-select"
-    ).first
-    if loc.count() > 0:
-        return loc
-    # 2) fallback: paragraf label diikuti .ant-select
-    loc = page.locator(f".ant-select:has-text('{label}')").first
-    return loc if loc.count() > 0 else None
-
-
-def open_edit_section(page: Page, title: str) -> None:
-    """Buka mode edit pada kartu dengan judul `title` di /profile/edit."""
-    card = page.locator(f"div:has(> h3:text-is('{title}'))").first
-    if card.count() == 0:
-        card = page.locator(f"div:has-text('{title}')").first
-
-    btn = card.locator("button.ant-btn-link").first
-    if btn.count() == 0:
-        # fallback: tombol mana pun dengan ikon svg di dalam card
-        btn = card.locator("button:has(svg)").first
-    btn.wait_for(state="visible", timeout=DEFAULT_T)
-    btn.click()
-    log.info("Mode edit '%s' dibuka", title)
-
-
-def fill_date_picker(page: Page, label: str, iso_date: str) -> None:
-    """Isi Ant Design DatePicker (default locale MM/DD/YYYY)."""
-    container = page.locator(f"div:has(> label:has-text('{label}'))").first
-    if container.count() == 0:
-        container = page.locator(f"div:has-text('{label}')").first
-    inp = container.locator(".ant-picker-input input").first
-    if inp.count() == 0:
-        inp = page.locator(".ant-picker-input input").first
-    inp.wait_for(state="visible", timeout=DEFAULT_T)
-
-    yyyy, mm, dd = iso_date.split("-")
-    display = f"{mm}/{dd}/{yyyy}"
-
-    inp.click()
-    try:
-        inp.fill(display)
-    except Exception:
-        inp.press_sequentially(display, delay=50)
-    inp.press("Enter")
+def dismiss_popups(page):
+    """Menutup modal atau popup pengumuman/cookie yang menutupi halaman."""
     try:
         page.keyboard.press("Escape")
+        time.sleep(0.4)
+
+        modal = page.locator(".ant-modal-wrap").last
+        if modal.is_visible(timeout=1000):
+            close_btn = modal.locator(
+                "button.ant-modal-close, "
+                "button:has-text('Close'), "
+                "button:has-text('Got it'), "
+                "button:has-text('Accept'), "
+                "button:has-text('Skip'), "
+                "button:has-text('Later'), "
+                "button:has-text('OK')"
+            ).first
+            if close_btn.is_visible(timeout=1000):
+                close_btn.click(force=True)
+                time.sleep(0.5)
     except Exception:
         pass
-    log.info("DOB '%s' diisi: %s", label, display)
 
 
-def add_skill(page: Page, skill: str, level: str) -> None:
-    before = page.locator(".ant-select").count()
-    add = page.get_by_role("button", name=re.compile(r"add skill|add another", re.I)).last
-    add.wait_for(state="visible", timeout=DEFAULT_T)
-    add.click()
-    try:
-        page.wait_for_function(
-            f"() => document.querySelectorAll('.ant-select').length > {before}",
-            timeout=DEFAULT_T,
-        )
-    except PlaywrightTimeoutError:
-        pass
-    sels = page.locator(".ant-select")
-    if sels.count() < 2:
-        raise RuntimeError("Dropdown skill/level tidak muncul setelah Add skill")
-    skill_trig = sels.nth(-2)
-    level_trig = sels.nth(-1)
-    pick_ant(page, skill_trig, skill)
-    pick_ant(page, level_trig, level)
-    log.info("Skill ditambahkan: %s / %s", skill, level)
-
-
-def click_save(page: Page) -> None:
-    btn = page.get_by_role("button", name=re.compile(r"^(save|simpan|update)", re.I)).first
-    btn.wait_for(state="visible", timeout=DEFAULT_T)
-    btn.click()
-    try:
-        page.wait_for_load_state("networkidle", timeout=20_000)
-    except PlaywrightTimeoutError:
-        pass
-    log.info("Save diklik")
-
-
-# ---------------------------------------------------------------------------
-# Alur utama
-# ---------------------------------------------------------------------------
-
-def fill_otp(page: Page, otp: str) -> None:
-    boxes = page.locator(
-        "input[autocomplete='one-time-code'], input[inputmode='numeric']"
-    )
-    if boxes.count() >= 6:
-        for i, d in enumerate(otp):
-            boxes.nth(i).fill(d)
-    elif boxes.count() == 1:
-        boxes.first.fill(otp)
-    else:
-        # fallback: ketik berurutan
-        page.keyboard.type(otp, delay=80)
-    verify = page.get_by_role("button", name=re.compile(r"verify|confirm|lanjut", re.I)).first
-    verify.wait_for(state="visible", timeout=DEFAULT_T)
-    verify.click()
-
-
-def process_row(page: Page, sheet: SheetRepo, inbox: SmailProInbox, row: int) -> bool:
-    v = sheet.row(row)
-    first_name = v[2].strip()
-    last_name = v[3].strip()
-    password = v[4].strip()
-    phone = norm_phone(v[5])
-    local_office = v[6].strip()
-    referral = v[7].strip() or "Other"
-    dob = norm_dob(v[8])
-    if v[9].strip().upper() == "TRUE":
-        log.info("Row %s sudah TRUE, dilewati", row)
-        return True
-    gender = norm_gender(v[11])
-    skills = [s.strip() for s in v[12].split(",") if s.strip()]
-    levels = [s.strip() for s in v[13].split(",") if s.strip()]
-
-    if not first_name or not last_name or not password:
-        log.error("Row %s: nama/password kosong", row)
-        return False
-    if len(skills) != len(levels):
-        log.error(
-            "Row %s: jumlah Skills (%d) != Skill Levels (%d)",
-            row, len(skills), len(levels),
-        )
+def select_custom_dropdown(container, option_text: str, exact_prefer: bool = False) -> bool:
+    """Memilih opsi pada custom dropdown atau native select. Mengembalikan True jika opsi cocok ditemukan."""
+    option_text = option_text.strip()
+    if not option_text:
         return False
 
-    email = inbox.create_email()
+    page = container.page
+    container.scroll_into_view_if_needed()
+    time.sleep(0.2)
 
-    try:
-        # --- 1. Auth ---
-        page.goto(AUTH_URL, wait_until="domcontentloaded", timeout=NAV_T)
-        if "accounts.google.com" in page.url:
-            log.warning("Redirect ke Google, ulangi ke #login")
-            page.goto(AUTH_URL, wait_until="domcontentloaded", timeout=NAV_T)
-
-        email_in = page.locator("input[type='email']").first
-        email_in.wait_for(state="visible", timeout=DEFAULT_T)
-        email_in.fill(email)
-        page.get_by_role(
-            "button", name=re.compile(r"continue|next|kirim", re.I)
-        ).first.click()
-
-        otp_box = page.locator(
-            "input[autocomplete='one-time-code'], input[inputmode='numeric']"
-        ).first
-        otp_box.wait_for(state="visible", timeout=60_000)
-
-        otp = inbox.wait_for_otp()
-        fill_otp(page, otp)
-        page.wait_for_url(re.compile(r"aiesec\.org"), timeout=60_000)
-        log.info("OTP terverifikasi untuk row %s", row)
-
-        # --- 2. Create AIESEC account ---
-        page.locator("input[name*='first'], input[placeholder*='First']").first.fill(first_name)
-        page.locator("input[name*='last'], input[placeholder*='Last']").first.fill(last_name)
-        page.locator("input[type='password']").first.fill(password)
-        page.locator("input[type='tel'], input[name*='phone']").first.fill(phone)
-
-        # Country
-        country = find_ant_by_label(page, "Country") or find_ant_by_label(page, "Negara")
-        if country is None:
-            country = page.locator(".ant-select").first
-        pick_ant(page, country, "Indonesia")
-
-        # Local Office (wajib exact — jangan fallback acak)
-        lo = find_ant_by_label(page, "Local Office") or find_ant_by_label(page, "LC")
-        if lo is None:
-            raise RuntimeError("Dropdown Local Office tidak ditemukan")
-        pick_ant(page, lo, local_office)
-
-        # Referral
-        ref = find_ant_by_label(page, "Referral") or find_ant_by_label(page, "Referal")
-        if ref is None:
-            raise RuntimeError("Dropdown Referral tidak ditemukan")
-        pick_ant(page, ref, referral)
-
-        # Terms checkbox
-        terms = page.locator("input[type='checkbox']").last
-        if not terms.is_checked():
-            terms.check()
-
-        page.get_by_role(
-            "button", name=re.compile(r"finish sign.?up|finish", re.I)
-        ).first.click()
-        page.wait_for_url(re.compile(r"^https://aiesec\.org"), timeout=60_000)
+    native_select = container.locator("select").first
+    if native_select.count() > 0:
         try:
-            page.wait_for_load_state("networkidle", timeout=20_000)
-        except PlaywrightTimeoutError:
+            matched_val = native_select.evaluate(
+                """(sel, target) => {
+                    const lower = target.toLowerCase().trim();
+                    let opt = Array.from(sel.options).find(o => (o.text || '').trim().toLowerCase() === lower);
+                    if (!opt) {
+                        opt = Array.from(sel.options).find(o => (o.text || '').toLowerCase().includes(lower));
+                    }
+                    if (!opt) return null;
+                    sel.value = opt.value;
+                    sel.dispatchEvent(new Event('input', { bubbles: true }));
+                    sel.dispatchEvent(new Event('change', { bubbles: true }));
+                    if (window.jQuery) {
+                        window.jQuery(sel).val(opt.value).trigger('change');
+                    }
+                    return opt.value;
+                }""",
+                option_text
+            )
+            if matched_val:
+                time.sleep(0.5)
+                return True
+        except Exception:
             pass
-        log.info("Sign-up selesai untuk row %s", row)
 
-        # --- 3. /profile/edit ---
-        page.goto(PROFILE_URL, wait_until="domcontentloaded", timeout=NAV_T)
-        if "auth.aiesec.org" in page.url:
-            raise RuntimeError("/profile/edit redirect ke auth — sesi tidak terbentuk")
+    clickable = container.locator(".ant-select-selector").first
+    if clickable.count() == 0:
+        clickable = container
 
-        # 3a. Profile Details
-        open_edit_section(page, "Profile Details")
+    try:
+        clickable.click(timeout=6000)
+    except Exception:
+        clickable.click(force=True)
+    time.sleep(0.7)
 
-        gender_sel = find_ant_by_label(page, "Gender") or find_ant_by_label(page, "Jenis Kelamin")
-        if gender_sel is None:
-            raise RuntimeError("Dropdown Gender tidak ditemukan")
-        pick_ant(page, gender_sel, gender)
+    search_input = page.locator(
+        ".ant-select-dropdown:visible input, "
+        "[role='listbox']:visible input, "
+        "input[type='search']:visible"
+    ).first
+    if search_input.count() > 0:
+        try:
+            search_input.fill("")
+            search_input.type(option_text, delay=50)
+        except Exception:
+            page.keyboard.type(option_text, delay=50)
+    else:
+        try:
+            page.keyboard.type(option_text, delay=50)
+        except Exception:
+            pass
 
-        fill_date_picker(page, "Date of Birth", dob)
+    time.sleep(1.0)
 
-        nat = find_ant_by_label(page, "Nationality") or find_ant_by_label(page, "Kewarganegaraan")
-        if nat is None:
-            raise RuntimeError("Dropdown Nationality tidak ditemukan")
-        pick_ant(page, nat, "Indonesia")
+    candidates = page.locator(
+        ".ant-select-dropdown:visible .ant-select-item-option, "
+        "[role='option']:visible, "
+        ".select2-results__option:visible, "
+        "li:visible"
+    )
 
-        click_save(page)
-        log.info("Profile Details disimpan")
+    chosen = None
+    count = candidates.count()
+    lower_target = option_text.lower()
 
-        # 3b. Skills
-        open_edit_section(page, "Skills")
-        for s, lv in zip(skills, levels):
-            add_skill(page, s, lv)
-        click_save(page)
-        log.info("Skills disimpan")
+    for i in range(count):
+        item = candidates.nth(i)
+        try:
+            txt = (item.inner_text() or "").strip()
+        except Exception:
+            continue
+        if not txt:
+            continue
+        if exact_prefer and txt.lower() == lower_target:
+            chosen = item
+            break
+        if lower_target in txt.lower():
+            chosen = item
+            if not exact_prefer:
+                break
 
-        # --- 4. Sheet ---
-        sheet.mark_success(row, email)
-        log.info("Row %s sukses (email %s)", row, email)
+    if chosen is not None:
+        try:
+            chosen.scroll_into_view_if_needed()
+            chosen.click(timeout=5000)
+        except Exception:
+            chosen.click(force=True)
+        time.sleep(0.6)
         return True
 
-    except Exception as e:
-        log.exception("Row %s gagal: %s", row, e)
+    # Tutup dropdown tanpa memilih opsi acak jika tidak cocok
+    page.keyboard.press("Escape")
+    time.sleep(0.4)
+    return False
+
+
+def set_select2_by_text(page, select_id: str, target_text: str) -> bool:
+    """Memilih opsi pada <select> Select2 berdasarkan teks opsi dan memicu event change."""
+    target_text = target_text.strip()
+    if not target_text:
         return False
 
+    matched_val = page.evaluate("""({ selectId, targetText }) => {
+        const sel = document.getElementById(selectId);
+        if (!sel) return null;
+        const lower = targetText.toLowerCase();
+        let opt = Array.from(sel.options).find(o => (o.text || '').trim().toLowerCase() === lower);
+        if (!opt) {
+            opt = Array.from(sel.options).find(o => (o.text || '').toLowerCase().includes(lower));
+        }
+        if (!opt) return null;
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event('input', { bubbles: true }));
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        if (window.jQuery) {
+            window.jQuery(sel).val(opt.value).trigger('change');
+        }
+        return opt.value;
+    }""", {"selectId": select_id, "targetText": target_text})
 
-def run() -> None:
-    sheet = SheetRepo()
+    if matched_val:
+        time.sleep(1.0)
+        return True
+
+    select2_box = page.locator(f"#select2-{select_id}-container").first
+    if select2_box.count() > 0:
+        select2_box.scroll_into_view_if_needed()
+        select2_box.click(force=True)
+        time.sleep(0.6)
+        search_box = page.locator(".select2-search__field:visible").first
+        if search_box.count() > 0:
+            search_box.fill(target_text)
+            time.sleep(0.8)
+            opt_row = page.locator(".select2-results__option:visible").filter(
+                has_text=re.compile(re.escape(target_text), re.I)
+            ).first
+            if opt_row.count() > 0:
+                opt_row.click(force=True)
+                time.sleep(0.8)
+                return True
+            page.keyboard.press("Escape")
+            time.sleep(0.4)
+    return False
+
+
+def select_referral_field(page, referral_text: str):
+    """Memilih Referral secara spesifik pada halaman sign-up tanpa memilih opsi acak."""
+    referral_text = referral_text.strip()
+    if not referral_text:
+        return
+
+    # Cek dulu apakah ada <select> khusus referral
+    ref_select = page.locator("select[name*='referral' i], select[id*='referral' i]").first
+    if ref_select.count() > 0:
+        parent_box = ref_select.locator("..")
+        if select_custom_dropdown(parent_box, referral_text):
+            print(f"   -> Referral dipilih: {referral_text}", flush=True)
+            return
+
+    # Cari blok yang memiliki teks Referral / hear about us
+    ref_label = page.get_by_text(re.compile(r"Referral|Where did you first hear", re.I)).first
+    if ref_label.count() > 0:
+        ref_block = ref_label.locator("xpath=ancestor::*[self::div or self::section or self::form][1]")
+        ref_control = ref_block.locator("div.ant-select, [class*='select'], button[role='combobox'], select").locator("visible=true").first
+        if ref_control.count() > 0 and select_custom_dropdown(ref_control, referral_text):
+            print(f"   -> Referral dipilih: {referral_text}", flush=True)
+            return
+
+    print(f"   -> Referral '{referral_text}' tidak cocok/ditemukan di form sign-up", flush=True)
+
+
+def get_smailpro_email(page) -> str:
+    if "smailpro.com" not in page.url:
+        page.goto("https://smailpro.com/", wait_until="domcontentloaded")
+        time.sleep(3)
+
+    for _ in range(15):
+        email_input = page.locator("input[value*='@']").first
+        if email_input.count() > 0:
+            val = email_input.input_value().strip()
+            if "@" in val:
+                return val
+
+        text_matches = page.locator("text=/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/").all_inner_texts()
+        for t in text_matches:
+            t = t.strip()
+            if "@" in t and "no-reply" not in t and "smailpro" not in t:
+                return t
+        time.sleep(1)
+
+    raise RuntimeError("Gagal mengambil alamat email dari SmailPro.")
+
+
+def create_new_smailpro_email(page):
+    page.bring_to_front()
+    if page.locator("ins[data-vignette-loaded='true'], iframe[id*='google_ads_iframe']").count() > 0:
+        page.goto("https://smailpro.com/", wait_until="domcontentloaded")
+        time.sleep(2.5)
+
+    plus_btn = page.locator("button[title='Create temporary email'], button.bg-green-700, button.bg-green-500").first
+    if plus_btn.count() == 0:
+        plus_btn = page.locator("input[value*='@'] ~ button").last
+
+    try:
+        plus_btn.click(timeout=5000)
+    except Exception:
+        page.goto("https://smailpro.com/", wait_until="domcontentloaded")
+        time.sleep(2.5)
+        plus_btn = page.locator("button[title='Create temporary email'], button.bg-green-700, button.bg-green-500").first
+        plus_btn.click(force=True)
+
+    time.sleep(1)
+    create_btn = page.locator("button:has-text('Create')").first
+    create_btn.wait_for(state="visible", timeout=5000)
+    create_btn.click(force=True)
+    time.sleep(2.5)
+
+
+def fetch_otp_from_smailpro(page, timeout_sec: int = 90) -> str:
+    page.bring_to_front()
+    start_time = time.time()
+
+    while time.time() - start_time < timeout_sec:
+        refresh_btn = page.locator("button:has(svg[data-icon='rotate']), button:has(svg.fa-sync), button:has(svg.fa-arrows-rotate)").first
+        if refresh_btn.count() > 0:
+            try:
+                refresh_btn.click()
+            except Exception:
+                pass
+        time.sleep(3)
+
+        otp_mail_row = page.locator("text=/is your OTP for AIESEC Auth/i").first
+        if otp_mail_row.count() > 0 and otp_mail_row.is_visible():
+            row_text = otp_mail_row.inner_text()
+            match = re.search(r"\b(\d{6})\b", row_text)
+            if match:
+                return match.group(1)
+
+            otp_mail_row.click()
+            time.sleep(2)
+            modal_text = page.locator("body").inner_text()
+            match_modal = re.search(r"\b(\d{3})\s*(\d{3})\b", modal_text)
+            if match_modal:
+                return f"{match_modal.group(1)}{match_modal.group(2)}"
+
+    raise TimeoutError("OTP dari AIESEC tidak masuk dalam 90 detik.")
+
+
+def process_row(context, smail_page, row_data: dict) -> str:
+    aiesec_page = context.new_page()
+    try:
+        # 1. Ambil email temporary
+        temp_email = get_smailpro_email(smail_page)
+        print(f"   -> Menggunakan email: {temp_email}", flush=True)
+
+        # 2. Langsung ke halaman login/signup AIESEC & hindari redirect Google OAuth
+        aiesec_page.goto("https://auth.aiesec.org/users/sign_in#login", wait_until="domcontentloaded")
+        time.sleep(2)
+        dismiss_popups(aiesec_page)
+
+        email_field = None
+        for attempt in range(3):
+            if "accounts.google.com" in aiesec_page.url or "auth.aiesec.org" not in aiesec_page.url:
+                aiesec_page.goto("https://auth.aiesec.org/users/sign_in#login", wait_until="domcontentloaded")
+                time.sleep(2.5)
+                dismiss_popups(aiesec_page)
+
+            candidate_email = aiesec_page.locator("input[type='email'], input[placeholder*='Email' i], input[name*='email' i]").first
+            try:
+                candidate_email.wait_for(state="visible", timeout=15000)
+                email_field = candidate_email
+                break
+            except Exception:
+                if attempt == 2:
+                    raise
+                aiesec_page.reload(wait_until="domcontentloaded")
+                time.sleep(2.5)
+                dismiss_popups(aiesec_page)
+
+        email_field.click()
+        email_field.fill(temp_email)
+        time.sleep(0.3)
+
+        continue_btn = aiesec_page.get_by_role("button", name="Continue", exact=True)
+        if continue_btn.count() == 0:
+            continue_btn = aiesec_page.locator("button:has-text('Continue'):not(:has-text('Google'))").first
+        continue_btn.click()
+        time.sleep(2.5)
+
+        if "accounts.google.com" in aiesec_page.url:
+            raise RuntimeError("Halaman ter-redirect ke Google Sign-in, bukan halaman OTP email.")
+
+        # 3. Tunggu halaman "Confirm your email" / 6 kotak OTP muncul
+        aiesec_page.get_by_text("Confirm your email", exact=False).or_(
+            aiesec_page.locator("input[maxlength='1']").first
+        ).first.wait_for(state="visible", timeout=20000)
+
+        # 4. Ambil OTP dari SmailPro
+        otp_code = fetch_otp_from_smailpro(smail_page)
+        print(f"   -> OTP ditemukan: {otp_code}", flush=True)
+
+        # 5. Masukkan OTP ke 6 kotak input & klik Verify
+        aiesec_page.bring_to_front()
+        otp_inputs = aiesec_page.locator("input[maxlength='1']")
+        if otp_inputs.count() >= 6:
+            otp_inputs.first.click()
+            for idx, digit in enumerate(otp_code[:6]):
+                otp_inputs.nth(idx).fill(digit)
+                time.sleep(0.1)
+        else:
+            fallback_input = aiesec_page.locator("input[type='tel'], input[type='text'], input[type='number']").first
+            fallback_input.click()
+            fallback_input.fill(otp_code)
+
+        time.sleep(0.5)
+        verify_btn = aiesec_page.get_by_role("button", name="Verify", exact=True)
+        if verify_btn.count() == 0:
+            verify_btn = aiesec_page.locator("button:has-text('Verify')").first
+        verify_btn.click()
+
+        # 6. Halaman Create your AIESEC account
+        aiesec_page.locator("text=/Create your AIESEC account/i").wait_for(state="visible", timeout=20000)
+        time.sleep(1)
+
+        aiesec_page.locator("input[placeholder*='First Name' i], input[name*='first' i]").first.fill(row_data["first_name"])
+        aiesec_page.locator("input[placeholder*='Last Name' i], input[name*='last' i]").first.fill(row_data["last_name"])
+        aiesec_page.locator("input[type='password'], input[placeholder*='Password' i], input[name*='password' i]").first.fill(row_data["password"])
+
+        phone_input = aiesec_page.locator(
+            "input[placeholder*='Phone' i], "
+            "input[type='tel'], "
+            "input[name*='phone' i], "
+            "input[id*='phone' i]"
+        ).first
+        phone_input.wait_for(state="visible", timeout=15000)
+        phone_input.fill(row_data["phone"])
+
+        set_select2_by_text(aiesec_page, "country", "Indonesia")
+        time.sleep(1.0)
+
+        if row_data["local_office"]:
+            set_select2_by_text(aiesec_page, "lc_dropdown", row_data["local_office"])
+            time.sleep(0.6)
+
+        if row_data["referral"]:
+            select_referral_field(aiesec_page, row_data["referral"])
+
+        aiesec_page.keyboard.press("Escape")
+        time.sleep(0.3)
+
+        terms_cb = aiesec_page.locator("#terms").first
+        if terms_cb.count() == 0:
+            checkboxes = aiesec_page.locator("input[type='checkbox']")
+            terms_cb = checkboxes.nth(1) if checkboxes.count() >= 2 else checkboxes.first
+
+        terms_cb.scroll_into_view_if_needed()
+        time.sleep(0.3)
+        if not terms_cb.is_checked():
+            try:
+                terms_cb.check(force=True)
+            except Exception:
+                pass
+
+        terms_label = aiesec_page.locator("label[for='terms']").or_(
+            aiesec_page.get_by_text("By signing up, I agree", exact=False)
+        ).first
+        if terms_label.count() > 0 and not terms_cb.is_checked():
+            terms_label.scroll_into_view_if_needed()
+            terms_label.click(force=True)
+
+        aiesec_page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        time.sleep(0.6)
+
+        finish_btn = aiesec_page.get_by_text("Finish Sign-up", exact=False).or_(
+            aiesec_page.get_by_text("Finish Sign up", exact=False)
+        ).or_(
+            aiesec_page.locator("button[type='submit'], input[type='submit'], [role='button']").filter(
+                has_text=re.compile(r"finish|sign.?up", re.I)
+            )
+        ).first
+
+        finish_btn.scroll_into_view_if_needed()
+        time.sleep(0.3)
+        try:
+            finish_btn.click(timeout=8000)
+        except Exception:
+            finish_btn.click(force=True)
+
+        for _ in range(15):
+            time.sleep(1)
+            if "aiesec.org" in aiesec_page.url and "auth.aiesec.org" not in aiesec_page.url and "/auth?" not in aiesec_page.url:
+                break
+
+        time.sleep(2)
+
+        # 7. Edit Profile Details
+        aiesec_page.goto("https://aiesec.org/profile/edit", wait_until="domcontentloaded")
+        time.sleep(4)
+        dismiss_popups(aiesec_page)
+        print(f"   -> Buka /profile/edit (URL: {aiesec_page.url})", flush=True)
+
+        if "aiesec.org/profile/edit" in aiesec_page.url:
+            pencil_btns = aiesec_page.locator("main button.ant-btn-link.p-0").locator("visible=true")
+            if pencil_btns.count() > 0:
+                try:
+                    pencil_btns.nth(0).scroll_into_view_if_needed()
+                    pencil_btns.nth(0).click(timeout=5000)
+                    time.sleep(1.5)
+                    print("   -> Klik pensil Profile Details", flush=True)
+                except Exception as e:
+                    print(f"   -> Gagal klik pensil profil: {e}", flush=True)
+
+            if row_data["gender"]:
+                gender_lbl = aiesec_page.get_by_text(re.compile(r"^\s*Gender\s*$", re.I)).first
+                if gender_lbl.count() > 0:
+                    g_block = gender_lbl.locator("xpath=ancestor::*[self::div or self::section][.//*[contains(@class,'ant-select') or self::select]][1]")
+                    g_ctrl = g_block.locator("div.ant-select, select").locator("visible=true").first
+                    if g_ctrl.count() > 0 and select_custom_dropdown(g_ctrl, row_data["gender"], exact_prefer=True):
+                        print(f"   -> Gender dipilih: {row_data['gender']}", flush=True)
+                    else:
+                        print(f"   -> Gender '{row_data['gender']}' belum terpilih", flush=True)
+
+            if row_data["dob"]:
+                dob_formatted = normalize_dob(row_data["dob"])
+                dob_input = aiesec_page.locator(
+                    ".ant-picker-input input, input[placeholder*='Birth' i], input[placeholder*='date' i], input[type='date']"
+                ).locator("visible=true").first
+                if dob_input.count() > 0:
+                    dob_input.click(force=True)
+                    time.sleep(0.3)
+                    dob_input.fill(dob_formatted)
+                    time.sleep(0.4)
+                    aiesec_page.keyboard.press("Enter")
+                    time.sleep(0.4)
+                    print(f"   -> DOB diisi: {dob_formatted}", flush=True)
+                else:
+                    print(f"   -> DOB input tidak ditemukan (nilai: {dob_formatted})", flush=True)
+
+            nat_lbl = aiesec_page.get_by_text(re.compile(r"Nationality", re.I)).first
+            if nat_lbl.count() > 0:
+                n_block = nat_lbl.locator("xpath=ancestor::*[self::div or self::section][.//*[contains(@class,'ant-select') or self::select]][1]")
+                n_ctrl = n_block.locator("div.ant-select, select").locator("visible=true").first
+                if n_ctrl.count() > 0 and select_custom_dropdown(n_ctrl, "Indonesia"):
+                    print("   -> Nationality dipilih: Indonesia", flush=True)
+                else:
+                    print("   -> Nationality 'Indonesia' belum terpilih", flush=True)
+
+            save_profile_btn = aiesec_page.locator("button:has-text('Save')").locator("visible=true").first
+            if save_profile_btn.count() > 0:
+                save_profile_btn.scroll_into_view_if_needed()
+                save_profile_btn.click(force=True)
+                time.sleep(2.5)
+                print("   -> Klik Save profil", flush=True)
+
+            # 8. Edit Skills
+            skills_list = [s.strip() for s in row_data["skills"].split(",") if s.strip()]
+            levels_list = [l.strip() for l in row_data["levels"].split(",") if l.strip()]
+
+            if skills_list:
+                skills_heading = aiesec_page.locator("main h1, main h2, main h3, main h4, main div, main span").filter(
+                    has_text=re.compile(r"^\s*Skills\s*$", re.I)
+                ).first
+                skills_opened = False
+                if skills_heading.count() > 0:
+                    skills_header = skills_heading.locator("xpath=ancestor::*[.//*[self::button or self::svg]][1]").first
+                    skills_pencil = skills_header.locator("button.ant-btn-link.p-0, button:has(svg)").locator("visible=true").first
+                    if skills_pencil.count() > 0:
+                        try:
+                            skills_pencil.scroll_into_view_if_needed()
+                            skills_pencil.click(force=True)
+                            time.sleep(1.5)
+                            skills_opened = True
+                            print("   -> Klik pensil Skills", flush=True)
+                        except Exception as e:
+                            print(f"   -> Gagal klik pensil Skills: {e}", flush=True)
+
+                if not skills_opened and pencil_btns.count() > 1:
+                    try:
+                        pencil_btns.nth(1).scroll_into_view_if_needed()
+                        pencil_btns.nth(1).click(force=True)
+                        time.sleep(1.5)
+                        skills_opened = True
+                        print("   -> Klik pensil alternatif Skills", flush=True)
+                    except Exception:
+                        pass
+
+                saved_any_skill = False
+                for idx, skill_name in enumerate(skills_list):
+                    level_name = levels_list[idx] if idx < len(levels_list) else (levels_list[-1] if levels_list else "Beginner")
+
+                    add_skill_btn = aiesec_page.locator("button:has-text('Add skill'), button:has-text('Add Skill'), a:has-text('Add skill')").locator("visible=true").first
+                    if add_skill_btn.count() > 0 and idx > 0:
+                        add_skill_btn.click(force=True)
+                        time.sleep(0.8)
+
+                    visible_selects = aiesec_page.locator("main div.ant-select").locator("visible=true")
+                    if visible_selects.count() >= 2:
+                        ok_skill = select_custom_dropdown(visible_selects.nth(-2), skill_name)
+                        ok_level = select_custom_dropdown(visible_selects.nth(-1), level_name)
+                        if ok_skill or ok_level:
+                            saved_any_skill = True
+                            print(f"   -> Skill diproses: {skill_name} ({level_name})", flush=True)
+                        else:
+                            print(f"   -> Opsi skill '{skill_name}' tidak ditemukan", flush=True)
+                    else:
+                        print(f"   -> Dropdown skill/level belum terbuka untuk '{skill_name}'", flush=True)
+
+                if saved_any_skill:
+                    save_skills_btn = aiesec_page.locator("button:has-text('Save')").locator("visible=true").last
+                    if save_skills_btn.count() > 0:
+                        save_skills_btn.scroll_into_view_if_needed()
+                        save_skills_btn.click(force=True)
+                        time.sleep(2.5)
+                        print(f"   -> Klik Save skills ({skills_list})", flush=True)
+
+        # 9. Log out
+        menu_btn = aiesec_page.locator("header button, nav button").locator("visible=true").last
+        if menu_btn.count() > 0:
+            menu_btn.click(timeout=5000)
+            time.sleep(1)
+            logout_btn = aiesec_page.get_by_text("Log out", exact=False).locator("visible=true").first
+            if logout_btn.count() > 0:
+                logout_btn.click(timeout=5000)
+                time.sleep(2)
+
+        return temp_email
+
+    finally:
+        aiesec_page.close()
+
+
+def main():
+    sheet = connect_sheet()
+    all_values = sheet.get_all_values()
+
+    if len(all_values) < 4:
+        print("Tidak ada data mulai baris 4.", flush=True)
+        return
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=HEADLESS)
-        ctx = browser.new_context(
-            viewport={"width": 1366, "height": 768},
-            locale="en-US",
+        browser = p.chromium.launch(
+            headless=False,
+            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"]
         )
-        page = ctx.new_page()
-        page.set_default_timeout(DEFAULT_T)
-        page.set_default_navigation_timeout(NAV_T)
+        context = browser.new_context(
+            viewport={"width": 1366, "height": 768},
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        )
+        smail_page = context.new_page()
+        smail_page.goto("https://smailpro.com/", wait_until="domcontentloaded")
+        time.sleep(3)
 
-        inbox = SmailProInbox(ctx)
+        for idx in range(3, len(all_values)):
+            row_num = idx + 1
+            row = all_values[idx]
+            row += [""] * (15 - len(row))
 
-        for r in range(START_ROW, END_ROW + 1):
-            log.info("=== Row %s ===", r)
-            process_row(page, sheet, inbox, r)
+            first_name = row[2].strip()
+            last_name = row[3].strip()
+            password = row[4].strip()
+            phone = clean_phone(row[5])
+            local_office = row[6].strip()
+            referral = row[7].strip()
+            dob = row[8].strip()
+            status_j = row[9].strip().upper()
+            gender = row[11].strip()
+            skills = row[12].strip()
+            levels = row[13].strip()
 
-        inbox.close()
-        ctx.close()
+            if not first_name:
+                continue
+
+            if status_j == "TRUE":
+                print(f"[Row {row_num}] {first_name} sudah TRUE, dilewati.", flush=True)
+                continue
+
+            print(f"\n[Row {row_num}] Memproses: {first_name} {last_name}...", flush=True)
+            row_data = {
+                "first_name": first_name,
+                "last_name": last_name,
+                "password": password,
+                "phone": phone,
+                "local_office": local_office,
+                "referral": referral,
+                "dob": dob,
+                "gender": gender,
+                "skills": skills,
+                "levels": levels,
+            }
+
+            try:
+                created_email = process_row(context, smail_page, row_data)
+
+                sheet.update_acell(f"J{row_num}", "TRUE")
+                sheet.update_acell(f"O{row_num}", created_email)
+                print(f"[Row {row_num}] SUKSES! J{row_num}=TRUE, O{row_num}={created_email}", flush=True)
+
+                create_new_smailpro_email(smail_page)
+
+            except Exception as e:
+                print(f"[Row {row_num}] GAGAL: {e}", flush=True)
+                try:
+                    context.clear_cookies()
+                    create_new_smailpro_email(smail_page)
+                except Exception as sm_err:
+                    print(f"   -> Gagal buat email SmailPro baru: {sm_err}", flush=True)
+
         browser.close()
 
 
 if __name__ == "__main__":
-    run()
+    main()
